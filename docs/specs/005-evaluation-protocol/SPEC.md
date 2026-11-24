@@ -165,41 +165,19 @@ For two models $A$ (`LegislaBERT`) and $B$ (baseline) evaluated on identical pre
 
 ---
 
-## 4. Architecture Overview
+## 4. System Boundaries & SDD Traceability
 
-```text
-src/
-├── sanitization.py                 # NEW: sanitize_veto_markers(), clause-level post-sanction removal & leakage stats
-├── splits.py                       # NEW: canonical deduplication, temporal expanding CV, k-fold & legacy QG6 split
-├── scraper.py                      # MODIFIED: Session+Retry, timeout=(10,60), structured logging, resume, CLI
-├── preprocessing.py                # MODIFIED: optional sanitization hook + deduplicated output preservation
-├── features.py                     # MODIFIED: instavel_24m (730d uncensored window) + raw feature integrity
-├── legislabert.py                  # MODIFIED: optional head_tokens/tail_tokens pass-through for truncation ablation
-├── train_legislabl_bert.py         # MODIFIED: uses src/splits.py, continuous early stopping (val_loss/PR-AUC), Peak VRAM
-└── evaluation/                     # NEW
-    ├── __init__.py
-    ├── metrics.py                  # Stratified bootstrap CIs, paired delta CI, PR-AUC, McNemar test
-    ├── baselines.py                # Dummy, TF-IDF + LogisticRegression, Random Forest (Pipeline per fold)
-    ├── error_analysis.py           # FP/FN slicing by year, tipo, token length, truncation, residual clues
-    └── protocol.py                 # Orchestrates raw-vs-sanitized probe, temporal CV, k-fold, threshold, ablation & MLflow
+`FEAT-005` decomposes into seven isolated subsystems separated from `src/serving/` (serving concurrency, dynamic padding, and MLflow Model Registry promotion remain in `FEAT-004`):
 
-scripts/
-├── verify_parity.py                # MODIFIED: calls src.splits.build_legacy_validation_split (eliminates duplication)
-└── run_evaluation.py               # NEW: reproducible CLI driving corpus audit, baselines, BERT CV & report generation
+1. **Post-Sanction Leakage Sanitization** (`FR03`, `I1`)
+2. **Centralized Deduplicated & Temporal Partitioning** (`FR06`, `I2`, `I5`)
+3. **Resilient Historical Ingestion (`2010–2026`) & Corpus Versioning** (`FR01`, `FR02`, `I8`)
+4. **Right-Censoring-Free Feature & Target Extraction (`instavel_24m`)** (`FR04`, `FR05`, `I3`, `I4`)
+5. **Statistical Metrics, Paired Bootstrap & Threshold Selection** (`FR07`, `FR08`, `I6`, `I7`)
+6. **Fold-Scoped Baselines, Truncation Ablation & FP/FN Error Analysis** (`FR08`, `FR09`, `I4`)
+7. **Evaluation Protocol Orchestrator, Peak VRAM Telemetry & `ADR-0004`** (`FR07`–`FR09`, `NFR04`)
 
-docs/adr/
-└── 0004-deduplicated-evaluation-gates.md   # NEW (Phase 2): formal gate reconciliation after benchmark completion
-
-tests/unit/
-├── test_sanitization.py            # NEW (I1)
-├── test_splits.py                  # NEW (I2, I5)
-├── test_scraper_resilience.py      # NEW (I8, HTTP mocks, no network)
-├── test_instavel_horizon.py        # NEW (I3, I4)
-└── evaluation/                     # NEW (I6, I7)
-    ├── test_metrics.py
-    ├── test_baselines.py
-    └── test_protocol.py
-```
+Detailed test contracts (`TC01`–`TC22` and `Red -> Green -> Optimize` criteria) live in `TESTS.md`; concrete file paths, Python signatures, schemas, and CLI specifications live in `IMPLEMENTATION.md`.
 
 ---
 
