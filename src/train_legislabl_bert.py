@@ -12,7 +12,6 @@ import random
 
 import mlflow
 import numpy as np
-import pandas as pd
 import torch
 import torch.nn as nn
 from sklearn.metrics import (
@@ -23,12 +22,12 @@ from sklearn.metrics import (
     precision_score,
     recall_score,
 )
-from sklearn.model_selection import train_test_split
 from torch.amp import GradScaler, autocast
 from torch.utils.data import DataLoader
 from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup
 
 from src.legislabert import LegislaBERTClassifier, LegislaBERTDataset
+from src.splits import build_legacy_train_val_split
 
 __all__ = [
     "AutoModel",
@@ -161,35 +160,17 @@ def run_fine_tuning(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[LegislaBERT] Execution device: {device}")
 
-    if not os.path.exists(data_path) or not os.path.exists(features_path):
-        raise FileNotFoundError(
-            f"Required processed files missing at {data_path} or {features_path}."
-        )
-
-    df_clean = pd.read_csv(data_path)
-    df_feat = pd.read_csv(features_path)
-
-    df = df_clean.merge(df_feat[["id", target_column]], on="id")
-    df = df.dropna(subset=["texto_original", target_column]).drop_duplicates(
-        subset=["id"]
+    train_texts, val_texts, train_labels, val_labels = build_legacy_train_val_split(
+        data_path=data_path,
+        features_path=features_path,
+        target=target_column,
+        seed=seed,
     )
-    df[target_column] = df[target_column].astype(int)
-
-    texts = df["texto_original"].tolist()
-    labels = df[target_column].to_numpy(dtype=np.int64)
-    class_counts = np.bincount(labels, minlength=2)
+    all_labels = np.concatenate([train_labels, val_labels])
+    class_counts = np.bincount(all_labels, minlength=2)
     print(
-        f"[LegislaBERT] Loaded {len(df)} unique statutes | "
+        f"[LegislaBERT] Loaded {len(all_labels)} unique statutes | "
         f"Target '{target_column}' distribution: {class_counts.tolist()}"
-    )
-
-    can_stratify = len(np.unique(labels)) > 1 and np.min(class_counts) >= 2
-    train_texts, val_texts, train_labels, val_labels = train_test_split(
-        texts,
-        labels,
-        test_size=0.2,
-        random_state=seed,
-        stratify=labels if can_stratify else None,
     )
 
     tokenizer = AutoTokenizer.from_pretrained(model_name)
