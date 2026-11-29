@@ -244,3 +244,5 @@ models/
 
 # Local runtime artifacts (tokenizer cache)
 .local/
+reports/spike-g0/*.json
+reports/spike-g0/*.xml
