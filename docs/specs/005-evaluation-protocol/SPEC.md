@@ -5,7 +5,7 @@
 | **Feature** | Unified Pre-Sanction `MP → PLV/RDF` Corpus (`2015–2026`), Leakage-Free Evaluation & Minimal MLflow Registry |
 | **Identifier** | `FEAT-005` (`FEAT-005-lite` amendment) |
 | **Role** | ML Engineer / Tech Lead |
-| **Status** | Phase 1 — Amended Specification (Pending Tech Lead Approval at Human Hard Gate) |
+| **Status** | Phase 2 — Verified (reconciled with [ADR-0004](../../adr/0004-deduplicated-evaluation-gates.md)) |
 | **Date** | 2026-11-29 *(amended from 2026-11-24 after Spike G0 `GO-com-ressalva` & `D-12`–`D-17`)* |
 | **Timebox** | Strict **2-week** execution window |
 | **Branch** | `feat/005-evaluation-protocol` ➔ `develop` |
@@ -162,9 +162,9 @@ Draw $B = 2{,}000$ stratified bootstrap resamples on $D_{\text{holdout}}$ preser
 | # | Decision | Choice in `FEAT-005-lite` | Rationale |
 | :--- | :--- | :--- | :--- |
 | **D1** | Unified pre-sanction corpus (`D-16`) | Converted MPs `2015–2026` (`PLV`/`RDF` text → `teve_veto`) | Eliminates `M-09` post-sanction leakage by construction and reuses 100% of ingestion/PDF code in v3 Phase 2 |
-| **D2** | PDF cascade & `pymupdf` (`D-17`) | `Câmara PLV → Câmara RDF → Senado Avulso/Autógrafo` via `fitz` | Spike G0 showed scanned PLVs in one house have selectable `RDF`/Senado equivalents; `fitz` handles `CIDFont`/`ToUnicode` |
+| **D2** | PDF cascade & `pymupdf` (`D-17`) | `Câmara RDF → Câmara PLV → Senado (Avulso / PLV / Autógrafo)` via `fitz` | Reconciled in Phase 2: `RDF` (*Redação Final*) is closest to presidential sanction; Senado `PLV` tier recovers missing Câmara text (`8/410` MPs) |
 | **D3** | `2024` anomaly gate (`D-17`) | Inspect `2024` (`1` PLV / `17` RDF in `81` MPs) before locking holdout years | Prevents inadvertently creating a near-empty or zero-positive holdout cohort |
 | **D4** | Lean scope cuts (`D-12`) | Cut 4-window Expanding CV, full `Head/Tail` ablation, and `instavel_24m` | Keeps execution strictly inside the 2-week post-exam timebox |
 | **D5** | Early stopping & $\tau^*$ | Continuous `val_loss` (`patience=2`, `val_pr_auc` optional) + frozen $\tau^*$ outside holdout | Eliminates `M-02` optimistic selection bias |
-| **D6** | Minimal MLflow Registry (`D-14`) | Local SQLite Registry (`@candidate` → `@champion` via `verify_parity.py`); cut full `FEAT-004` | Resolves `V-01` (`Model Registry`) without blocking on unused production traffic hardening |
+| **D6** | Minimal MLflow Registry (`D-14`) | Local SQLite Registry 3-layer analytical gate (`@candidate` → `@champion`); cut full `FEAT-004` | Resolves `V-01` (`Model Registry`) via parity + sanity + non-inferiority checks (`ADR-0004`) without blocking on unused production traffic hardening |
 | **D7** | Superiority rule (`D8`) | Superiority only if `CI_95%(Δ Macro-F1) > 0.0`; negative outcomes valid | Guarantees honest claims in `ADR-0004`, README, and Model Card |

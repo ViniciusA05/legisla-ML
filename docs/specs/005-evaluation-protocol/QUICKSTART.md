@@ -6,7 +6,7 @@
 | **Identifier** | `FEAT-005` (`FEAT-005-lite` amendment) |
 | **Timebox** | Strict **2-week** execution window |
 | **Branch** | `feat/005-evaluation-protocol` ➔ `develop` |
-| **Current SDD Stage** | **Phase 1 Amended (5/5 Docs) — Pending Tech Lead Hard Gate Approval** |
+| **Current SDD Stage** | **Phase 2 — Verified (Ready for Commit & PR to `develop`)** |
 
 ---
 
@@ -16,11 +16,11 @@
 | :--- | :--- | :---: |
 | **Spike G0** | `scripts/spike_g0_probe.py` across `2010/2015/2019/2021/2024` (`0` errors, `GO-com-ressalva`), merged into `develop` | **Done** |
 | **Phase 1 — Amended Package** | `SPEC.md` → `PLAN.md` → `TESTS.md` → `IMPLEMENTATION.md` → `QUICKSTART.md` (`FEAT-005-lite`) | **Done (5/5)** |
-| **Hard Gate** | Tech Lead approval of `FEAT-005-lite` (`D1`–`D7`), `TESTS.md` (`TC01`–`TC18`), and `IMPLEMENTATION.md` | **Active Gate** |
-| **Phase 2.1–2.6 (TDD)** | `Red` (`TC01`–`TC18` failing) → `Green` → `Optimize` (coverage `>= 85%`, `ruff`) | *Queued* |
-| **Phase 2.7 (Corpus)** | Collect `2015–2026` `MP → PLV/RDF`, check `2024` anomaly, deduplicate, publish HF Dataset Repo | *Queued* |
-| **Phase 2.8 (GPU & Registry)** | Paired holdout benchmark (`Dummy`/`TF-IDF+LR`/`RF`/`LegislaBERT`), bootstrap CIs, `@champion`, `ADR-0004` | *Queued* |
-| **Phase 2.9 (Closure)** | Populate empirical results in `TESTS.md`, finalize SDD docs, PR to `develop` | *Queued* |
+| **Hard Gate** | Tech Lead approval of `FEAT-005-lite` (`D1`–`D7`), `TESTS.md` (`TC01`–`TC18`), and `IMPLEMENTATION.md` | **Approved** |
+| **Phase 2.1–2.6 (TDD)** | `Red` (`TC01`–`TC18`) → `Green` → `Optimize` (`95 passed`, `93.39%` coverage, `ruff` clean) | **Done** |
+| **Phase 2.7 (Corpus)** | `2015–2026` `MP → PLV/RDF` collected (`410` MPs, `155` vetoes, `0` errors), audited (`SHA256SUMS.txt` + `DATASET_CARD.md`) | **Verified locally** *(HF push pending)* |
+| **Phase 2.8 (GPU & Registry)** | Paired holdout benchmark (`Peak VRAM 2758.12 MB`), `legislabert-veto` `v1` `@champion`, [ADR-0004](../../adr/0004-deduplicated-evaluation-gates.md) | **Done** |
+| **Phase 2.9 (Closure)** | Empirical results populated in `TESTS.md`, SDD docs synced & verified | **Done (Ready for PR)** |
 
 ### Sibling Specification Documents (Read in Order)
 
@@ -64,13 +64,25 @@ PYTHONPATH=. .venv/bin/pytest tests/unit/evaluation/
 # Step 2.7: Collect 2015–2026 MP -> PLV/RDF corpus + CN vetoes (resumable)
 PYTHONPATH=. .venv/bin/python -m src.mp_ingestion --start-year 2015 --end-year 2026 --sleep-seconds 0.5
 
-# Step 2.8: Execute temporal holdout evaluation + MLflow Registry promotion
-PYTHONPATH=. .venv/bin/python scripts/run_evaluation.py \
+# Step 2.8: Verified temporal holdout evaluation + MLflow Registry 3-layer gate
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 PYTHONPATH=. .venv/bin/python scripts/run_evaluation.py \
   --data-path data/processed/mp_plv_clean.csv \
   --features-path data/processed/mp_plv_features.csv \
+  --val-years 2022,2023 \
+  --holdout-years 2024,2025,2026 \
   --selection-metric val_loss \
   --patience 2 \
+  --epochs 5 \
+  --batch-size 4 \
+  --grad-accum 4 \
+  --lr 2e-5 \
   --n-bootstrap 2000 \
+  --seed 42 \
+  --kfold-control \
+  --register-model \
+  --tokenizer-dir .local/tokenizer \
+  --tracking-uri sqlite:///mlflow.db \
+  --model-registry-name legislabert-veto \
   --out-dir reports/feat-005
 
 # Inspect recorded MLflow runs & Model Registry aliases
@@ -83,4 +95,4 @@ PYTHONPATH=. .venv/bin/python scripts/run_evaluation.py \
 
 - `main@180f260` (`v0.2.0`) and `<hf-namespace>/legislabert-veto` (`revision 16708ad5c469fa814624f2a27d5e3cb0b301c1b4`) remain untouched.
 - `data/raw/`, `data/processed/`, `models/`, `reports/`, `mlruns/`, and `mlflow.db` are git-ignored.
-- No `src/` or `tests/` code is modified until the Tech Lead approves the **Phase 1 Human Hard Gate**.
+- All Phase 2 code, tests, benchmark artifacts, and SDD documentation are verified; commit atomically and open PR to `develop` upon Tech Lead approval.

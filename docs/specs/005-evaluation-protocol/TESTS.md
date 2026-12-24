@@ -4,7 +4,7 @@
 | :--- | :--- |
 | **Feature** | Unified Pre-Sanction `MP → PLV/RDF` Corpus (`2015–2026`), Leakage-Free Evaluation & Minimal MLflow Registry |
 | **Identifier** | `FEAT-005` (`FEAT-005-lite` amendment) |
-| **Status** | Phase 1 — Amended Test Specification (Pending Tech Lead Hard Gate) |
+| **Status** | Phase 2 — Verified |
 | **TDD Workflow** | `Red -> Green -> Optimize` (authored prior to `IMPLEMENTATION.md`) |
 | **Test Stack** | `pytest`, `pytest-cov`, `unittest.mock`, `scikit-learn`, `pymupdf`, synthetic CPU PyTorch mocks |
 
@@ -125,26 +125,81 @@
 
 | Gate | Criterion | Current Status |
 | :--- | :--- | :--- |
-| QG1 | All `70` existing `FEAT-002` + `FEAT-003` tests pass unmodified; `verify_parity.py` preserves `v0.2.0` QG6 parity (`Δ <= 0.002`) | *Pending Phase 2* |
-| QG2 | Invariants `I1`–`I6` each covered by automated offline unit tests (`TC01`–`TC18`) | *Pending Phase 2* |
-| QG3 | Global test coverage `>= 85%` and every new/modified module `>= 85%` | *Pending Phase 2* |
-| QG4 | `2015–2026` converted `MP → PLV/RDF` corpus collected (`2024` anomaly checked), deduplicated, zero `(VETADO)` leakage, and HF Dataset Repo `revision` SHA recorded | *Pending Phase 2* |
-| QG5 | Full benchmark run on identical `(train / val / untouched_holdout)` (`Dummy`, `TF-IDF+LR`, `Random Forest`, `LegislaBERT`) with `Peak CUDA VRAM < 3.8 GB` recorded | *Pending Phase 2* |
-| QG6 | Frozen-$\tau^*$ holdout metrics, bootstrap 95% CIs (`B=2000`), McNemar test, and error analysis persisted in MLflow and Section 5 below | *Pending Phase 2* |
-| QG7 | Minimal MLflow Model Registry (`@candidate` → `@champion`), `ADR-0004` authored, `ruff check` clean, zero PII/local paths in git, and SDD closure done | *Pending Phase 2* |
+| QG1 | All `70` existing `FEAT-002` + `FEAT-003` tests pass unmodified; `verify_parity.py` preserves `v0.2.0` QG6 parity (`Δ <= 0.002`) | **Passed** (`95/95` passed; `v0.2.0` `Macro-F1 = 0.733990`, `abs_diff_checkpoint = 0.0`) |
+| QG2 | Invariants `I1`–`I6` each covered by automated offline unit tests (`TC01`–`TC18`) | **Passed** (`TC01`–`TC18` green) |
+| QG3 | Global test coverage `>= 85%` and every new/modified module `>= 85%` | **Passed** (`93.39%` global; new/modified modules `86%–100%`) |
+| QG4 | `2015–2026` converted `MP → PLV/RDF` corpus collected (`2024` anomaly checked), deduplicated, zero `(VETADO)` leakage, and HF Dataset Repo `revision` SHA recorded | **Verified locally** (`410` MPs, `0` dupes, `SHA256SUMS.txt` + `DATASET_CARD.md` ready; private HF upload pending Tech Lead credentials/namespace) |
+| QG5 | Full benchmark run on identical `(train / val / untouched_holdout)` (`Dummy`, `TF-IDF+LR`, `Random Forest`, `LegislaBERT`) with `Peak CUDA VRAM < 3.8 GB` recorded | **Passed** (`Peak CUDA VRAM = 2758.12 MB`) |
+| QG6 | Frozen-$\tau^*$ holdout metrics, bootstrap 95% CIs (`B=2000`), McNemar test, and error analysis persisted in MLflow and Section 5 below | **Passed** (`reports/feat-005/evaluation_report.json` + MLflow) |
+| QG7 | Minimal MLflow Model Registry (`@candidate` → `@champion`), `ADR-0004` authored, `ruff check` clean, zero PII/local paths in git, and SDD closure done | **Passed** (`legislabert-veto` `v1` `@champion`; `docs/adr/0004-deduplicated-evaluation-gates.md`; `ruff` clean) |
 
 ---
 
-## 5. Empirical Evidence & Benchmark Results *(To Be Populated in Phase 2)*
+## 5. Empirical Evidence & Benchmark Results *(Phase 2 — Verified)*
 
 ### 5.1. Unit Test Suite, Coverage & `v0.2.0` Parity Regression
-*(Pending Phase 2 execution.)*
 
-### 5.2. `2015–2026` `MP → PLV/RDF` Corpus Coverage, `2024` Diagnostic & HF Dataset `revision`
-*(Pending Phase 2 execution.)*
+- **Unit suite (`PYTHONPATH=. .venv/bin/pytest tests/unit --cov=src --cov-fail-under=85`)**: **`95 passed, 0 failed`** (`93.39%` global coverage; 18 pre-existing scikit-learn warnings in `tests/unit/test_deduplication.py`).
+- **Per-module coverage (new & modified modules)**:
+  - `src/evaluation/baselines.py`: **`100%`**
+  - `src/evaluation/error_analysis.py`: **`100%`**
+  - `src/evaluation/protocol.py`: **`100%`**
+  - `src/train_legislabl_bert.py`: **`99%`**
+  - `src/pdf_extraction.py`: **`98%`**
+  - `src/evaluation/metrics.py`: **`96%`**
+  - `src/evaluation/registry.py`: **`96%`**
+  - `src/evaluation/parity.py`: **`93%`**
+  - `src/splits.py`: **`92%`**
+  - `src/mp_ingestion.py`: **`86%`**
+- **Linter (`.venv/bin/ruff check --config pyproject.toml src/ tests/ scripts/`)**: **`All checks passed!`** (`0` errors).
+- **`v0.2.0` QG6 serving parity regression (`scripts/verify_parity.py`)**: `val_samples = 36`, `f1_macro = 0.7339901477832512`, `abs_diff_checkpoint = 0.0`, `abs_diff_expected = 9.85e-6`, **`passed = true`**.
+
+### 5.2. `2015–2026` `MP → PLV/RDF` Corpus Coverage, `2024` Diagnostic & Checksums
+
+- **Ingestion (`python -m src.mp_ingestion --start-year 2015 --end-year 2026 --sleep-seconds 0.5`)**:
+  - `742` MPVs scanned -> **`410` converted with selectable text** (`155` vetoes, **`37.8%`** prevalence), `1` scanned-only skipped, **`0` API errors**. (`2010–2014` extension not needed.)
+  - **Duplicate audit (`audit_corpus_duplicates`)**: `duplicate_ids = 0`, `duplicate_numero_ano = 0`, `duplicate_text_sha256 = 0`, `date_is_fallback = 0`.
+  - **Pre-sanction leakage guard (`check_post_sanction_markers`)**: `1` hit overall (`MP 814/2017`, `camara_plv`, `teve_veto = 0`); **`0` hits among veto positives**.
+  - **Source tiers**: `camara_rdf: 377`, `camara_plv: 25`, `senado_plv: 8`.
+  - **Year rollovers (`ano != conv_year`)**: `120` of `410` MPs (motivating conversion-date splitting on `signature_date`).
+  - **`2024` anomaly diagnostic**: `senado_norma_only = 0` across all 12 years (`2024` issuance: `17` Câmara-linked, `64` unconverted/expired; `2024` conversion year: `13` MPs, **`0` vetoes**).
+- **Local dataset release artifacts** (private HF Dataset Repo upload pending Tech Lead credentials/namespace):
+  - `data/processed/mp_plv_clean.csv` SHA-256: `37d93e7f7669627550cde5e52006656205593fa2cf8ae837a1b991f617ae7a13`
+  - `data/processed/mp_plv_features.csv` SHA-256: `1dd26f34d2e16a2c0d3462bfa23d4537a65250a6dee075365790d2af6f7c71d3`
+  - Checksums and card saved to `data/processed/SHA256SUMS.txt` and `data/processed/DATASET_CARD.md` (git-ignored).
 
 ### 5.3. Paired Holdout Benchmark & Bootstrap 95% CIs (`Dummy`, `TF-IDF+LR`, `RF`, `LegislaBERT`)
-*(Pending Phase 2 execution.)*
+
+- **Strict chronological split on `signature_date`**: `train = 2015–2021` (`n=267`, `125` vetoes, `46.8%`), `internal_val = 2022–2023` (`n=79`, `20` vetoes, `25.3%`), `holdout = 2024–2026` (`n=64`, `10` vetoes, `15.6%`).
+- **Training curve (`val_loss`, `patience=2`, `fp16`, `batch_size=4`, `grad_accum=4`)**:
+  - Epoch 1: `val_loss=0.6140`, `val_pr_auc=0.5813`, `val_f1_macro=0.4783`
+  - Epoch 2: `val_loss=0.6108`, `val_pr_auc=0.5116`, `val_f1_macro=0.5969`
+  - **Epoch 3 (selected)**: **`val_loss=0.5949`**, `val_pr_auc=0.4966`, `val_f1_macro=0.5861`
+  - Epoch 4: `val_loss=0.6888`, `val_pr_auc=0.5234`
+  - Epoch 5: `val_loss=0.6421`, `val_pr_auc=0.5211` (early stop triggered, Epoch 3 restored)
+
+| Model | $\tau^*$ (`val`) | `Macro-F1` `[95% CI]` | `PR-AUC` `[95% CI]` | `Recall_pos` | `Precision_pos` | `Bal. Acc.` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `Dummy` | `0.50` | `0.4576` `[0.458, 0.458]` | `0.1563` `[0.156, 0.156]` | `0.00` | `0.000` | `0.5000` |
+| `TF-IDF + LR` | `0.58` | **`0.8145`** `[0.695, 0.921]` | **`0.6686`** `[0.479, 0.949]` | **`0.80`** | `0.615` | **`0.8537`** |
+| `Random Forest` | `0.60` | `0.7085` `[0.561, 0.845]` | `0.5785` `[0.391, 0.849]` | `0.60` | `0.462` | `0.7352` |
+| `LegislaBERT` | `0.61` | `0.7414` `[0.585, 0.898]` | `0.6229` `[0.435, 0.905]` | `0.50` | **`0.625`** | `0.7222` |
+
+- **Paired holdout comparisons (`LegislaBERT` − Baseline, `B=2000`)**:
+  - vs. `Dummy`: $\Delta\text{Macro-F1} = +0.2838$ `[+0.1270, +0.4406]`, McNemar exact `p = 0.727` (**statistically superior**: `ci_low > 0`).
+  - vs. `TF-IDF + LR`: $\Delta\text{Macro-F1} = -0.0731$ `[-0.2455, +0.0720]`, McNemar exact `p = 1.000` (**statistical parity**: `strict_beats_tfidf = false`).
+  - vs. `Random Forest`: $\Delta\text{Macro-F1} = +0.0329$ `[-0.1666, +0.2232]`, McNemar exact `p = 0.508` (**statistical parity**: `strict_beats_rf = false`).
+- **CPU 5-fold stratified classical control (`M-03`, `410` MPs)**:
+  - `Dummy`: `Macro-F1 = 0.3835 ± 0.000`, `PR-AUC = 0.3780 ± 0.000`
+  - `TF-IDF + LR`: `Macro-F1 = 0.7059 ± 0.059`, `PR-AUC = 0.6991 ± 0.061`
+  - `Random Forest`: `Macro-F1 = 0.6969 ± 0.032`, `PR-AUC = 0.6261 ± 0.100`
 
 ### 5.4. Error Analysis, MLflow Registry `@champion` & `Peak CUDA VRAM`
-*(Pending Phase 2 execution.)*
+
+- **Error analysis (`holdout`, `n=64`, $\tau^*=0.61$)**: `TP=5, FP=3, FN=5, TN=51` (`fp_rate=0.056`, `fn_rate=0.500`).
+  - **`100%` of veto positives (`10/10`) and `100%` of errors (`3 FP + 5 FN`) occurred in MPs `> 2048` tokens**.
+  - **`57/64` (`89.1%`)** holdout documents were truncated by the 512-token `Head-Tail` window, while `TF-IDF + LR` scored the full document — directly motivating LC 95/1998 hierarchical article-level chunking in v3.
+- **VRAM telemetry**: `peak_cuda_vram_mb = 2758.12 MB` (comfortably under the `3800 MB` ceiling within a `4 GB VRAM ceiling`).
+- **Slim export & offline serving parity**: `max_abs_score_diff = 0.000415`, `mean_abs_score_diff = 0.000108`, `f1_macro_ref = f1_macro_srv = 0.693323`, `abs_diff_macro_f1 = 0.0`, `slim_sha256 = 0412c8a0fbb5be616b47408cafa9ba00ce1361cdc7ca91a80d55875f1184490e`.
+- **MLflow Model Registry (`sqlite:///mlflow.db`)**: MLflow run `ac7a9b615b004e8fb3be748b321c4c07`, registered model **`legislabert-veto` `v1`**, aliases **`@candidate`, `@champion`**, `promotion_status = promoted` (passed 3-layer analytical gate; `strict_beats_tfidf = false`, `strict_beats_rf = false`).
+- **ADR reconciliation**: documented in [0004-deduplicated-evaluation-gates.md](../../adr/0004-deduplicated-evaluation-gates.md).

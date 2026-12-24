@@ -7,7 +7,7 @@
 | **Phase** | Stage 1 (Post-`v0.2.0` Scientific Audit & Benchmark Rigor) |
 | **Timebox** | Strict **2-week** execution window |
 | **Owner** | Tech Lead |
-| **Status** | Phase 1 — Amended Plan Complete (Pending Tech Lead Hard Gate) |
+| **Status** | Phase 2 — Verified |
 
 ---
 
@@ -42,59 +42,59 @@ Steps `2.1–2.6` execute strictly via **Red → Green → Optimize** using offl
 ### Step 1: Phase 1 Amendment & Hard Gate (Current Step)
 - [x] Execute Spike G0 (`scripts/spike_g0_probe.py` across `2010/2015/2019/2021/2024`, `0` errors), validate `GO-com-ressalva` (`2015–2026` primary corpus), and merge `spike/g0-mp-plv` into `develop`.
 - [x] Amend the 5 Phase 1 SDD artifacts in `docs/specs/005-evaluation-protocol/` to `FEAT-005-lite` (`D-12`, `D-14`, `D-16`, `D-17`).
-- [ ] **HARD GATE**: Tech Lead reviews the amended `FEAT-005-lite` package (`SPEC.md`, `PLAN.md`, `TESTS.md`, `IMPLEMENTATION.md`, `QUICKSTART.md`) and approves before any `src/` or `tests/` edits begin.
+- [x] **HARD GATE**: Tech Lead reviews the amended `FEAT-005-lite` package (`SPEC.md`, `PLAN.md`, `TESTS.md`, `IMPLEMENTATION.md`, `QUICKSTART.md`) and approves before any `src/` or `tests/` edits begin.
 
 ### Step 2: Cascading `pymupdf` Extraction & Pre-Sanction Guard (Phase 2.1 — FR02, I1)
-- [ ] **Red**: Create `tests/unit/test_pdf_extraction.py` implementing `TC01`–`TC03` from `TESTS.md` (mocked/synthetic PDF bytes: selectable text vs. image-only scanned PDF, cascade fallback `PLV → RDF → Senado`, defensive `(VETADO)` marker scan); confirm failure.
-- [ ] **Green**: Add `pymupdf` (`fitz`) to `pyproject.toml` and implement `src/pdf_extraction.py` (`extract_pdf_text`, `extract_with_cascade`, `check_post_sanction_markers`).
-- [ ] **Optimize**: Handle `/CIDFont` + empty/corrupt stream edge cases cleanly, verify `ruff check` and `>= 85%` module coverage.
-- [ ] Commit: `feat(feat-005): add cascading pymupdf extractor and pre-sanction guard`.
+- [x] **Red**: Create `tests/unit/test_pdf_extraction.py` implementing `TC01`–`TC03` from `TESTS.md` (mocked/synthetic PDF bytes: selectable text vs. image-only scanned PDF, cascade fallback `PLV → RDF → Senado`, defensive `(VETADO)` marker scan); confirm failure.
+- [x] **Green**: Add `pymupdf` (`fitz`) to `pyproject.toml` and implement `src/pdf_extraction.py` (`extract_pdf_text`, `extract_with_cascade`, `check_post_sanction_markers`).
+- [x] **Optimize**: Handle `/CIDFont` + empty/corrupt stream edge cases cleanly, verify `ruff check` and `>= 85%` module coverage.
+- [x] Commit: `feat(feat-005): add cascading pymupdf extractor and pre-sanction guard`.
 
 ### Step 3: Shared Splits Module & Parity Metrics Refactor (Phase 2.2 — FR03, FR06, I2, I4)
-- [ ] **Red**: Create `tests/unit/test_splits.py` implementing `TC04`–`TC06`; confirm failure (`ModuleNotFoundError: src.splits`).
-- [ ] **Green**: Implement `src/splits.py` (`load_deduplicated_corpus`, `build_temporal_holdout_split`, `build_stratified_kfold_splits`, `build_legacy_validation_split`) and update `scripts/verify_parity.py` to call `build_legacy_validation_split` (`E-05`) and compute `max_abs_score_diff`.
-- [ ] **Optimize**: Remove duplicate split code in `src/train_legislabl_bert.py`, run `pytest` (`70+` tests green) and `scripts/verify_parity.py` confirming `Macro-F1 = 0.733990` (`Δ = 0.0`).
-- [ ] Commit: `refactor(feat-005): centralize splits and extend verify_parity score diff`.
+- [x] **Red**: Create `tests/unit/test_splits.py` implementing `TC04`–`TC06`; confirm failure (`ModuleNotFoundError: src.splits`).
+- [x] **Green**: Implement `src/splits.py` (`load_deduplicated_corpus`, `build_temporal_holdout_split`, `build_stratified_kfold_splits`, `build_legacy_validation_split`) and update `scripts/verify_parity.py` to call `build_legacy_validation_split` (`E-05`) and compute `max_abs_score_diff`.
+- [x] **Optimize**: Remove duplicate split code in `src/train_legislabl_bert.py`, run `pytest` (`70+` tests green) and `scripts/verify_parity.py` confirming `Macro-F1 = 0.733990` (`Δ = 0.0`).
+- [x] Commit: `refactor(feat-005): centralize splits and extend verify_parity score diff`.
 
 ### Step 4: Unified `MP → PLV` & CN Vetos Collector (Phase 2.3 — FR01, I6)
-- [ ] **Red**: Create `tests/unit/test_mp_ingestion.py` implementing `TC07`–`TC10` (100% mocked Câmara/Senado HTTP + XML `./Vetos/Veto` with `MPV`/`PLV` filter, retry/backoff, idempotent resume, coverage audit); confirm failure.
-- [ ] **Green**: Implement `src/mp_ingestion.py` (`MPPLVCollector`) reusing `requests.Session` + `Retry`, `timeout=(10, 60)`, Câmara `MPV`/`PLV`/`RDF`, Senado `/processo/documento`, `ListaVetosAnoCN{ano}.xml` (without `/cn/`), and `src/pdf_extraction.py`.
-- [ ] **Optimize**: Extract shared HTTP/XML parsing helpers, verify `>= 85%` coverage and `ruff check`.
-- [ ] Commit: `feat(feat-005): add resilient MP->PLV and CN vetoes collector`.
+- [x] **Red**: Create `tests/unit/test_mp_ingestion.py` implementing `TC07`–`TC10` (100% mocked Câmara/Senado HTTP + XML `./Vetos/Veto` with `MPV`/`PLV` filter, retry/backoff, idempotent resume, coverage audit); confirm failure.
+- [x] **Green**: Implement `src/mp_ingestion.py` (`MPPLVCollector`) reusing `requests.Session` + `Retry`, `timeout=(10, 60)`, Câmara `MPV`/`PLV`/`RDF`, Senado `/processo/documento`, `ListaVetosAnoCN{ano}.xml` (without `/cn/`), and `src/pdf_extraction.py`.
+- [x] **Optimize**: Extract shared HTTP/XML parsing helpers, verify `>= 85%` coverage and `ruff check`.
+- [x] Commit: `feat(feat-005): add resilient MP->PLV and CN vetoes collector`.
 
 ### Step 5: Statistical Evaluation Metrics (Phase 2.4 — FR05, I6)
-- [ ] **Red**: Create `tests/unit/evaluation/test_metrics.py` implementing `TC11`–`TC13` (`stratified_bootstrap_ci`, `paired_bootstrap_delta_ci`, `mcnemar_test`, `tune_threshold`); confirm failure.
-- [ ] **Green**: Implement `src/evaluation/metrics.py` per `IMPLEMENTATION.md`.
-- [ ] **Optimize**: Vectorize inner F1/confusion computations for `< 1s` at `B=2000`, verify deterministic seeded runs and `>= 85%` coverage.
-- [ ] Commit: `feat(feat-005): add stratified bootstrap CIs, threshold tuner, and mcnemar test`.
+- [x] **Red**: Create `tests/unit/evaluation/test_metrics.py` implementing `TC11`–`TC13` (`stratified_bootstrap_ci`, `paired_bootstrap_delta_ci`, `mcnemar_test`, `tune_threshold`); confirm failure.
+- [x] **Green**: Implement `src/evaluation/metrics.py` per `IMPLEMENTATION.md`.
+- [x] **Optimize**: Vectorize inner F1/confusion computations for `< 1s` at `B=2000`, verify deterministic seeded runs and `>= 85%` coverage.
+- [x] Commit: `feat(feat-005): add stratified bootstrap CIs, threshold tuner, and mcnemar test`.
 
 ### Step 6: Fold-Scoped Baselines & Error Analysis (Phase 2.5 — FR05, I3)
-- [ ] **Red**: Create `tests/unit/evaluation/test_baselines.py` implementing `TC14`–`TC15` (fold-scoped `Pipeline` for `Dummy`, `TF-IDF+LR`, `Random Forest`; FP/FN breakdown by `year`, `source_tier`, `token_bucket`, `truncated`); confirm failure.
-- [ ] **Green**: Implement `src/evaluation/baselines.py` and `src/evaluation/error_analysis.py`.
-- [ ] **Optimize**: Share pipeline scoring logic, confirm zero global scaling leakage (`I3`), verify `ruff check` and coverage.
-- [ ] Commit: `feat(feat-005): add fold-scoped baselines and fp-fn error analysis`.
+- [x] **Red**: Create `tests/unit/evaluation/test_baselines.py` implementing `TC14`–`TC15` (fold-scoped `Pipeline` for `Dummy`, `TF-IDF+LR`, `Random Forest`; FP/FN breakdown by `year`, `source_tier`, `token_bucket`, `truncated`); confirm failure.
+- [x] **Green**: Implement `src/evaluation/baselines.py` and `src/evaluation/error_analysis.py`.
+- [x] **Optimize**: Share pipeline scoring logic, confirm zero global scaling leakage (`I3`), verify `ruff check` and coverage (`100%`).
+- [ ] Commit (ready in working tree awaiting Tech Lead sign-off).
 
 ### Step 7: Protocol Orchestrator, Unbiased Trainer & Minimal Registry (Phase 2.6 — FR04–FR06, I5)
-- [ ] **Red**: Create `tests/unit/evaluation/test_protocol.py` implementing `TC16`–`TC18` (continuous `val_loss`/`val_pr_auc` early stopping + `patience`, holdout overlap guard, minimal MLflow Registry `@candidate` → `@champion` parity gate logic); confirm failure.
-- [ ] **Green**: Update `src/train_legislabl_bert.py` (preserving all `FEAT-002`/`FEAT-003` exports) and implement `src/evaluation/protocol.py`, `src/evaluation/registry.py`, and `scripts/run_evaluation.py`.
-- [ ] **Optimize**: Confirm `Peak CUDA VRAM` telemetry, run full `pytest tests/unit --cov=src --cov-fail-under=85` verifying `QG1` and `QG3`, and re-verify `scripts/verify_parity.py`.
-- [ ] Commit: `feat(feat-005): add unbiased protocol orchestrator and minimal mlflow registry`.
+- [x] **Red**: Create `tests/unit/evaluation/test_protocol.py` implementing `TC16`–`TC18` (continuous `val_loss`/`val_pr_auc` early stopping + `patience`, holdout overlap guard, minimal MLflow Registry `@candidate` → `@champion` parity + 3-layer analytical gate logic); confirm failure.
+- [x] **Green**: Update `src/train_legislabl_bert.py` (preserving all `FEAT-002`/`FEAT-003` exports) and implement `src/evaluation/parity.py`, `src/evaluation/protocol.py`, `src/evaluation/registry.py`, and `scripts/run_evaluation.py`.
+- [x] **Optimize**: Confirm `Peak CUDA VRAM` telemetry, run full `pytest tests/unit --cov=src --cov-fail-under=85` (`95 passed`, `93.39%` coverage), and re-verify `scripts/verify_parity.py`.
+- [ ] Commit (ready in working tree awaiting Tech Lead sign-off).
 
 ### Step 8: `2015–2026` MP→PLV Collection, `2024` Check & HF Dataset Versioning (Phase 2.7 — QG4)
-- [ ] Run `src/mp_ingestion.py --start-year 2015 --end-year 2026` (resumable), inspect `2024` anomaly (`1` `PLV` in `81` `MPV`s) via Senado `normaGerada` / Câmara `/tramitacoes`, and lock `(val_years, holdout_years)` accordingly.
-- [ ] Audit deduplication, near-duplicates, and `check_post_sanction_markers` (`0` post-sanction leakage). Extend `2010–2014` via `RDF` **only** if `2015–2026` positive counts prove too sparse.
-- [ ] Publish clean corpus (`mp_plv_clean.csv`, `mp_plv_features.csv`, `SHA256SUMS.txt`, Dataset Card) to private HF Dataset Repo `<hf-namespace>/legislaml-mp-plv-2015-2026` and record immutable `revision` SHA.
+- [x] Run `src/mp_ingestion.py --start-year 2015 --end-year 2026` (`410` MPs, `155` vetoes, `0` errors), inspect `2024` anomaly (`senado_norma_only=0`, `13` conversions / `0` vetoes in `conv_year=2024`), and lock `val_years=(2022, 2023)` / `holdout_years=(2024, 2025, 2026)`.
+- [x] Audit deduplication (`0` duplicates), near-duplicates (`0` SHA-256 collisions), and `check_post_sanction_markers` (`0` hits among veto positives). `2010–2014` extension not needed.
+- [ ] Publish clean corpus (`mp_plv_clean.csv`, `mp_plv_features.csv`, `SHA256SUMS.txt`, `DATASET_CARD.md`) to private HF Dataset Repo (local checksums & card prepared; upload pending Tech Lead credentials/namespace).
 
 ### Step 9: GPU Benchmark, Minimal Registry Promotion & `ADR-0004` (Phase 2.8 — QG5–QG7)
-- [ ] Run `scripts/run_evaluation.py` across `(train / internal_val / untouched_holdout)` for `Dummy`, `TF-IDF+LR`, `Random Forest`, and `LegislaBERT`, capturing `Peak CUDA VRAM < 3.8 GB`, frozen-$\tau^*$ holdout metrics, bootstrap 95% CIs (`B=2000`), McNemar test, and error analysis.
-- [ ] Register trained `LegislaBERT` candidate in local SQLite MLflow Model Registry as `@candidate`, validate parity with `scripts/verify_parity.py` (logging `Macro-F1` + `max_abs_score_diff` + `slim_sha256`), and promote `@champion` when parity passes.
-- [ ] Author `docs/adr/0004-deduplicated-evaluation-gates.md` reconciling legacy `FEAT-001` thresholds (`0.90 / 0.85`).
-- [ ] Commit: `docs(adr): add adr-0004 reconciling evaluation quality gates`.
+- [x] Run `scripts/run_evaluation.py` across `(train / internal_val / untouched_holdout)` for `Dummy`, `TF-IDF+LR`, `Random Forest`, and `LegislaBERT`, capturing `Peak CUDA VRAM = 2758.12 MB (< 3.8 GB)`, frozen-$\tau^*$ holdout metrics, bootstrap 95% CIs (`B=2000`), McNemar test, CPU 5-fold classical control, and error analysis.
+- [x] Register trained `LegislaBERT` candidate in local SQLite MLflow Model Registry (`legislabert-veto` `v1` `@candidate`), validate slim serving parity (`max_abs_score_diff = 0.000415`, `abs_diff_macro_f1 = 0.0`), and promote `@champion` via 3-layer analytical gate (`strict_beats_tfidf=false`, `strict_beats_rf=false`).
+- [x] Author `docs/adr/0004-deduplicated-evaluation-gates.md` reconciling legacy `FEAT-001` thresholds (`0.90 / 0.85`).
+- [ ] Commit `docs(adr): add adr-0004 reconciling evaluation quality gates` (ready in working tree awaiting Tech Lead sign-off).
 
 ### Step 10: Evidence Closure & Integration (Phase 2.9 — QG7)
-- [ ] Populate Section 5 (`Empirical Evidence & Benchmark Results`) in `TESTS.md`, verify `IMPLEMENTATION.md` matches final signatures, update `QUICKSTART.md`, and mark `SPEC.md` / `PLAN.md` as `Phase 2 — Verified`.
-- [ ] Run final `ruff check`, `pytest --cov=src --cov-fail-under=85`, `scripts/verify_parity.py`, and `NFR07` hygiene audit.
-- [ ] Commit `docs(feat-005): record phase 2 verification evidence and close sdd`, open PR to `develop`, confirm CI 3/3 green, merge, and prune branch.
+- [x] Populate Section 5 (`Empirical Evidence & Benchmark Results`) in `TESTS.md`, verify `IMPLEMENTATION.md` matches final signatures, update `QUICKSTART.md`, and mark `SPEC.md` / `PLAN.md` as `Phase 2 — Verified`.
+- [x] Run final `ruff check`, `pytest --cov=src --cov-fail-under=85`, `scripts/verify_parity.py`, and `NFR07` hygiene audit.
+- [ ] Commit changes, open PR to `develop`, confirm CI 3/3 green, merge, and prune branch.
 
 ---
 

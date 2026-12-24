@@ -4,7 +4,7 @@
 | :--- | :--- |
 | **Feature** | Unified Pre-Sanction `MP → PLV/RDF` Corpus (`2015–2026`), Leakage-Free Evaluation & Minimal MLflow Registry |
 | **Identifier** | `FEAT-005` (`FEAT-005-lite` amendment) |
-| **Status** | Phase 1 — Amended Technical Design (Pending Tech Lead Hard Gate) |
+| **Status** | Phase 2 — Verified |
 | **Designed Against** | `SPEC.md` (`FR01`–`FR06`, `I1`–`I6`) and `TESTS.md` (`TC01`–`TC18`) |
 
 ---
@@ -23,7 +23,8 @@ src/
     ├── metrics.py                  # Bootstrap CIs, paired delta CI, PR-AUC, McNemar, threshold tuner (S4, I6)
     ├── baselines.py                # Fold-scoped Dummy, TF-IDF+LR, Random Forest (S5, I3)
     ├── error_analysis.py           # FP/FN slicing by year, source_tier, token bucket, truncation (S5, FR05)
-    ├── registry.py                 # Minimal SQLite MLflow Model Registry @candidate -> @champion gate (S6, FR06)
+    ├── parity.py                   # Shared offline FastAPI TestClient parity helper (S2, S6)
+    ├── registry.py                 # Local MLflow 3.x Registry 3-layer analytical @champion gate (S6, FR06)
     └── protocol.py                 # Evaluation orchestrator + MLflow logging + report writer (S6, FR04–FR06)
 
 scripts/
@@ -65,7 +66,7 @@ class PDFExtractionResult:
 @dataclass(frozen=True)
 class CascadeResult:
     text: str
-    source_tier: str        # "camara_plv" | "camara_rdf" | "senado_avulso" | "senado_autografo"
+    source_tier: str        # "camara_rdf" | "camara_plv" | "senado_avulso" | "senado_plv" | "senado_autografo"
     page_count: int
     veto_marker_count: int
 
@@ -98,13 +99,24 @@ def build_temporal_holdout_split(df: pd.DataFrame, val_years: tuple[int, ...], h
 def build_stratified_kfold_splits(df: pd.DataFrame, target: str, n_splits: int = 5, seed: int = 42) -> list[tuple[np.ndarray, np.ndarray]]: ...
 def build_legacy_validation_split(data_path: Path | str, features_path: Path | str, target: str = "teve_veto", seed: int = 42) -> tuple[list[str], np.ndarray]: ...
 def compute_parity_report(y_true: np.ndarray, scores_ref: np.ndarray, scores_srv: np.ndarray, threshold: float = 0.5) -> dict[str, float]: ...
+def audit_corpus_duplicates(df: pd.DataFrame) -> dict[str, Any]: ...
 ```
 
-- `scripts/verify_parity.py` delegates split loading to `build_legacy_validation_split` and computes `max_abs_score_diff` alongside `Macro-F1`.
+- `build_temporal_holdout_split` partitions chronologically by `signature_date` (conversion year, falling back to `ano` only if absent) to handle year-rollover MPs accurately (`120` of `410` in the `2015–2026` corpus).
+- `features_path` merges deduplicated extra feature columns without `_x`/`_y` suffixes via inner join.
+- `scripts/verify_parity.py` delegates split loading to `build_legacy_validation_split`, TestClient scoring to `src/evaluation/parity.py::score_via_testclient`, and computes `max_abs_score_diff` alongside `Macro-F1`.
 
 ### 2.3. `src/mp_ingestion.py` (Seam S3 — `FR01`, `I6`)
 
 ```python
+@dataclass(frozen=True)
+class ExtractionOutcome:
+    cascade: CascadeResult | None
+    plvs: list[dict[str, Any]]
+    n_pareceres: int
+    signature_date: str | None
+    conversion_status: str
+
 @dataclass(frozen=True)
 class IngestionReport:
     start_year: int
@@ -114,42 +126,60 @@ class IngestionReport:
     scanned_only_skipped: int
     errors: int
     counts_by_year: dict[int, int]
+    senado_fallback_recovered: int = 0
+    conversion_diagnostics_by_year: dict[int, dict[str, int]] = field(default_factory=dict)
 
 class MPPLVCollector:
-    def __init__(self, base_dir: Path | str = "data/raw/mpv", timeout: tuple[float, float] = (10.0, 60.0), sleep_seconds: float = 0.5, session: requests.Session | None = None) -> None: ...
+    def __init__(self, base_dir: Path | str = "data/raw/mpv", out_dir: Path | str = "data/processed", timeout: tuple[float, float] = (10.0, 60.0), sleep_seconds: float = 0.5, session: requests.Session | None = None) -> None: ...
     def fetch_mpvs_by_year(self, year: int) -> list[dict]: ...
-    def fetch_cn_vetoes_by_year(self, year: int) -> dict[tuple[int, int], list[dict]]: ...
+    def fetch_senado_processos_by_year(self, year: int) -> dict[tuple[int, int], dict]: ...
+    def fetch_cn_vetoes_by_year(self, year: int) -> dict[tuple[str, int, int], list[dict]]: ...
     def diagnose_conversion(self, mp_record: dict) -> dict: ...
     def run_pipeline(self, start_year: int = 2015, end_year: int = 2026) -> IngestionReport: ...
 ```
 
 - Uses `https://legis.senado.leg.br/dadosabertos/dados/ListaVetosAnoCN{ano}.xml` (without `/cn/`) and filters `./Vetos/Veto` where `MateriaVetada/Sigla in {"MPV", "PLV"}`.
-- Uses Senado `/processo?sigla=MPV&ano={ano}` and `/processo/documento?idProcesso={idProcesso}` (avoiding deprecated `/materia/*` endpoints) as the Senado fallback tier in `extract_with_cascade` and for diagnosing the `2024` anomaly (`normaGerada`).
-- Persists deduplicated `data/processed/mp_plv_clean.csv` (schema: `id`, `numero`, `ano`, `signature_date`, `ementa`, `texto_original`, `source_tier`, `teve_veto`, `veto_count`, `veto_marker_count`) and structural features in `data/processed/mp_plv_features.csv`.
+- Pre-indexes Senado `/processo?sigla=MPV&ano={ano}` (1 request/year) and uses `/processo/documento?idProcesso={idProcesso}` as fallback tier (`senado_avulso`, `senado_plv`, `senado_autografo`) when Câmara links are absent or scanned. Cascade tries `camara_rdf` (final text closest to presidential sanction) before `camara_plv` and Senado fallback.
+- CLI enforces `--sleep-seconds >= 0.5`. Resumed cached entries refresh `teve_veto`/`veto_count` from persisted `plv_refs` against the fresh `veto_index` and preserve `conversion_diagnostics_by_year`.
+- Persists deduplicated `data/processed/mp_plv_clean.csv` and `data/processed/mp_plv_features.csv`.
 
 ### 2.4. `src/evaluation/metrics.py`, `baselines.py`, `error_analysis.py` (Seams S4–S5 — `FR05`, `I3`, `I6`)
 
-- **`metrics.py`**: `compute_classification_metrics`, `tune_threshold`, `stratified_bootstrap_ci` (`B=2000`), `paired_bootstrap_delta_ci`, `mcnemar_test`.
-- **`baselines.py`**: `evaluate_classical_baselines(df, train_idx, eval_idx, target, feature_cols, seed=42)` running fold-scoped `Pipeline`s for `DummyClassifier`, `TfidfVectorizer + LogisticRegression`, and `SimpleImputer + RandomForestClassifier`.
-- **`error_analysis.py`**: `build_error_analysis_report(df_eval, y_true, y_prob, threshold, token_counts, truncated_flags)` slicing `TP/FP/FN/TN` by `ano`, `source_tier`, token bucket (`<=512`, `513-2048`, `>2048`), and `truncated`.
+- **`metrics.py`**: `compute_binary_confusion_and_macro_f1`, `compute_classification_metrics`, `tune_threshold`, `stratified_bootstrap_ci` (`B=2000`), `compute_fast_bootstrap_summary` (vectorized), `paired_bootstrap_delta_ci`, `mcnemar_test` (using `score_positive` terminology per `GLOSSARY.md` / `ADR-0002`).
+- **`baselines.py`**: `BaselinePrediction(name, score_positive, pipeline)`, `predict_positive_scores`, `predict_baseline_scores`, `evaluate_classical_baselines(df, train_idx, eval_idx, target, feature_cols, seed=42)` running fold-scoped `Pipeline`s for `DummyClassifier`, `TfidfVectorizer + LogisticRegression`, and `SimpleImputer + StandardScaler + RandomForestClassifier`.
+- **`error_analysis.py`**: `build_error_analysis_report(df_eval, y_true, score_positive, threshold, token_counts, truncated_flags)` reusing `compute_binary_confusion_and_macro_f1` and slicing `TP/FP/FN/TN` by `ano`, `source_tier`, token bucket (`<=512`, `513-2048`, `>2048`), and `truncated`.
+- **`parity.py`**: `score_via_testclient`, `verify_slim_serving_parity` (shared offline FastAPI `TestClient` parity check).
 
 ### 2.5. `src/train_legislabl_bert.py`, `src/evaluation/registry.py`, `src/evaluation/protocol.py` (Seam S6 — `FR04`, `FR06`, `I5`)
 
-- **`src/train_legislabl_bert.py`**: Keeps `__all__ = ["AutoModel", "AutoTokenizer", "LegislaBERTClassifier", "LegislaBERTDataset"]`; adds `selection_metric: str = "val_loss"`, `patience: int = 2`, override inputs, `peak_cuda_vram_mb` logging, and validation probabilities return.
+- **`src/train_legislabl_bert.py`**: Keeps `__all__ = ["AutoModel", "AutoTokenizer", "LegislaBERTClassifier", "LegislaBERTDataset"]`; adds `FineTuningResult`, `predict_positive_scores`, `predict_texts`, external split inputs, `selection_metric: str = "val_loss"` (`"val_loss" | "val_pr_auc"`), `patience: int = 2`, `peak_cuda_vram_mb` logging, and `val_scores` return.
 - **`src/evaluation/registry.py`**:
   ```python
+  def evaluate_promotion_gate(
+      parity_report: dict[str, float],
+      holdout_metrics: dict[str, float] | None,
+      delta_cis: dict[str, dict[str, float]] | None,
+      prevalence: float,
+      prior_champion_f1: float | None = None,
+      criteria: AnalyticalGateCriteria | None = None,
+  ) -> tuple[bool, list[str], dict[str, bool]]: ...
+
   def register_and_promote_champion(
-      client,
+      client: Any,
       model_name: str,
-      run_id: str,
+      run_id: str | None,
       artifact_uri: str,
       parity_report: dict[str, float],
       slim_sha256: str,
-      max_score_diff_allowed: float = 1e-3,
-  ) -> dict[str, str | bool]: ...
+      holdout_metrics: dict[str, float] | None = None,
+      delta_cis: dict[str, dict[str, float]] | None = None,
+      prevalence: float = 0.0,
+      decision_threshold: float = 0.5,
+      criteria: AnalyticalGateCriteria | None = None,
+  ) -> dict[str, Any]: ...
   ```
-  Registers the model version in local SQLite MLflow (`sqlite:///mlflow.db`), tags `slim_sha256` and parity metrics, assigns `@candidate`, and promotes `@champion` **only if** `parity_report["max_abs_score_diff"] <= max_score_diff_allowed` and `parity_report["abs_diff_macro_f1"] <= 0.002`. Docker runtime remains `HF_HUB_OFFLINE=1` (`ADR-0001`).
-- **`src/evaluation/protocol.py` & `scripts/run_evaluation.py`**: Enforces zero holdout overlap (`I5`), runs baselines + `LegislaBERT`, tunes $\tau^*$ on `internal_val`, evaluates frozen $\tau^*$ once on `holdout`, logs bootstrap 95% CIs (`B=2000`), McNemar test, error analysis, and `Peak CUDA VRAM` to MLflow (`legislabl-bert-eval`).
+  Registers the model version in local SQLite MLflow 3.x (`sqlite:///mlflow.db`), tags `slim_sha256`, parity, holdout metrics, `strict_beats_tfidf`, `strict_beats_rf`, and `promotion_status`, assigns `@candidate`, and promotes `@champion` **only if** all 3 analytical gate layers pass: (1) technical parity (`max_abs_score_diff <= 1e-3`, `abs_diff_macro_f1 <= 0.002`), (2) holdout sanity (`delta_vs_dummy.ci_low > 0`, `recall_pos > 0`, `pr_auc > prevalence`), and (3) non-inferiority vs. `tfidf_lr`, `random_forest` (`ci_high >= 0`) and prior `@champion` (`holdout_f1_macro >= prior_champion_f1`). Docker runtime remains `HF_HUB_OFFLINE=1` (`ADR-0001`).
+- **`src/evaluation/protocol.py` & `scripts/run_evaluation.py`**: Enforces disjoint `(train_idx, val_idx, holdout_idx)` (`I5`), fits all models strictly on `train_idx` (no refit on `val`), tunes $\tau^*$ on `internal_val`, scores `holdout` once, logs vectorized bootstrap 95% CIs (`B=2000`), McNemar test, error analysis, optional `--kfold-control` (classical baselines CPU only), optional integrated `--register-model` (`export_slim_checkpoint -> verify_slim_serving_parity -> register_and_promote_champion`), and `Peak CUDA VRAM` to MLflow (`legislabl-bert-v2`).
 
 ---
 
