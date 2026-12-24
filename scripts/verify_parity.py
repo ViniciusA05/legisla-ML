@@ -11,7 +11,6 @@ Usage (running server or container):
 
 import argparse
 import json
-import os
 import sys
 import time
 import urllib.error
@@ -19,7 +18,6 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -27,9 +25,13 @@ from sklearn.metrics import (
     precision_score,
     recall_score,
 )
-from sklearn.model_selection import train_test_split
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.evaluation.parity import score_via_testclient  # noqa: E402
+from src.splits import build_legacy_validation_split, compute_parity_report  # noqa: E402
 
 
 def load_validation_split(
@@ -38,31 +40,13 @@ def load_validation_split(
     target: str,
     seed: int,
 ) -> tuple[list[str], np.ndarray]:
-    """Reproduce the exact deduplicated validation split from train_legislabl_bert.py."""
-    if not data_path.is_file() or not features_path.is_file():
-        raise FileNotFoundError(
-            f"Required processed files missing at {data_path} or {features_path}."
-        )
-
-    df_clean = pd.read_csv(data_path)
-    df_feat = pd.read_csv(features_path)
-    df = df_clean.merge(df_feat[["id", target]], on="id")
-    df = df.dropna(subset=["texto_original", target]).drop_duplicates(subset=["id"])
-    df[target] = df[target].astype(int)
-
-    texts = df["texto_original"].tolist()
-    labels = df[target].to_numpy(dtype=np.int64)
-    class_counts = np.bincount(labels, minlength=2)
-    can_stratify = len(np.unique(labels)) > 1 and np.min(class_counts) >= 2
-
-    _, val_texts, _, val_labels = train_test_split(
-        texts,
-        labels,
-        test_size=0.2,
-        random_state=seed,
-        stratify=labels if can_stratify else None,
+    """Delegate validation split loading to the canonical shared splitter."""
+    return build_legacy_validation_split(
+        data_path=data_path,
+        features_path=features_path,
+        target=target,
+        seed=seed,
     )
-    return val_texts, val_labels
 
 
 def _http_json(method: str, url: str, payload: dict | None = None) -> dict:
@@ -84,7 +68,7 @@ def _score_via_http(
     texts: list[str],
     batch_size: int,
     target: str,
-) -> tuple[dict, list[int]]:
+) -> tuple[dict, list[int], list[float]]:
     base = base_url.rstrip("/")
     _http_json("GET", f"{base}/readyz")
     model_info = _http_json("GET", f"{base}/v1/model")
@@ -94,11 +78,14 @@ def _score_via_http(
         )
 
     preds: list[int] = []
+    scores: list[float] = []
     for start in range(0, len(texts), batch_size):
         batch = texts[start : start + batch_size]
         body = _http_json("POST", f"{base}/v1/predict/batch", {"texts": batch})
-        preds.extend(int(item["label"]) for item in body["predictions"])
-    return model_info, preds
+        for item in body["predictions"]:
+            preds.append(int(item["label"]))
+            scores.append(float(item["score_positive"]))
+    return model_info, preds, scores
 
 
 def _score_via_testclient(
@@ -109,51 +96,16 @@ def _score_via_testclient(
     batch_size: int,
     threads: int,
     texts: list[str],
-) -> tuple[dict, list[int], str | None]:
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    os.environ["TRANSFORMERS_OFFLINE"] = "1"
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-
-    import torch
-    from fastapi.testclient import TestClient
-
-    from src.serving.app import create_app
-    from src.serving.settings import Settings
-
-    payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    source_sha256 = payload.get("sha256_of_source") if isinstance(payload, dict) else None
-
-    settings = Settings(
-        checkpoint_path=checkpoint,
+) -> tuple[dict, list[int], list[float], str | None]:
+    return score_via_testclient(
+        checkpoint=checkpoint,
         tokenizer_dir=tokenizer_dir,
         target=target,
-        decision_threshold=threshold,
-        max_batch=batch_size,
-        torch_num_threads=threads,
+        threshold=threshold,
+        batch_size=batch_size,
+        threads=threads,
+        texts=texts,
     )
-
-    preds: list[int] = []
-    with TestClient(create_app(settings=settings)) as client:
-        ready = client.get("/readyz")
-        if ready.status_code != 200:
-            raise RuntimeError(f"GET /readyz returned {ready.status_code}: {ready.text}")
-
-        info_resp = client.get("/v1/model")
-        if info_resp.status_code != 200:
-            raise RuntimeError(f"GET /v1/model returned {info_resp.status_code}: {info_resp.text}")
-        model_info = info_resp.json()
-
-        for start in range(0, len(texts), batch_size):
-            batch = texts[start : start + batch_size]
-            resp = client.post("/v1/predict/batch", json={"texts": batch})
-            if resp.status_code != 200:
-                raise RuntimeError(
-                    f"POST /v1/predict/batch returned {resp.status_code}: {resp.text}"
-                )
-            preds.extend(int(item["label"]) for item in resp.json()["predictions"])
-
-    return model_info, preds, source_sha256
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -171,6 +123,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--expected-f1", type=float, default=0.7340)
     parser.add_argument("--tolerance", type=float, default=0.002)
+    parser.add_argument(
+        "--reference-scores",
+        default=None,
+        help="Optional JSON file with reference score_positive array for sample-level parity check",
+    )
     parser.add_argument(
         "--url",
         default=None,
@@ -191,11 +148,11 @@ def main(argv: list[str] | None = None) -> int:
     start = time.perf_counter()
     source_sha256: str | None = None
     if args.url:
-        model_info, preds = _score_via_http(
+        model_info, preds, scores = _score_via_http(
             args.url, val_texts, args.batch_size, args.target
         )
     else:
-        model_info, preds, source_sha256 = _score_via_testclient(
+        model_info, preds, scores, source_sha256 = _score_via_testclient(
             Path(args.checkpoint),
             Path(args.tokenizer_dir),
             args.target,
@@ -211,6 +168,19 @@ def main(argv: list[str] | None = None) -> int:
     balanced_accuracy = float(balanced_accuracy_score(val_labels, preds))
     precision_veto = float(precision_score(val_labels, preds, pos_label=1, zero_division=0))
     recall_veto = float(recall_score(val_labels, preds, pos_label=1, zero_division=0))
+
+    max_abs_score_diff: float | None = None
+    mean_abs_score_diff: float | None = None
+    if args.reference_scores:
+        ref_scores = json.loads(Path(args.reference_scores).read_text(encoding="utf-8"))
+        score_parity = compute_parity_report(
+            val_labels,
+            np.asarray(ref_scores, dtype=np.float64),
+            np.asarray(scores, dtype=np.float64),
+            threshold=args.threshold,
+        )
+        max_abs_score_diff = score_parity["max_abs_score_diff"]
+        mean_abs_score_diff = score_parity["mean_abs_score_diff"]
 
     raw_ckpt_f1 = model_info.get("val_metrics", {}).get("f1_macro")
     checkpoint_f1 = float(raw_ckpt_f1) if raw_ckpt_f1 is not None else None
@@ -228,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         "checkpoint_f1": checkpoint_f1,
         "abs_diff_expected": abs_diff_expected,
         "abs_diff_checkpoint": abs_diff_checkpoint,
+        "max_abs_score_diff": max_abs_score_diff,
+        "mean_abs_score_diff": mean_abs_score_diff,
         "tolerance": args.tolerance,
         "accuracy": accuracy,
         "balanced_accuracy": balanced_accuracy,
