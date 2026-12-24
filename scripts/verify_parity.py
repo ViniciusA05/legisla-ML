@@ -11,7 +11,6 @@ Usage (running server or container):
 
 import argparse
 import json
-import os
 import sys
 import time
 import urllib.error
@@ -31,6 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src.evaluation.parity import score_via_testclient  # noqa: E402
 from src.splits import build_legacy_validation_split, compute_parity_report  # noqa: E402
 
 
@@ -97,53 +97,15 @@ def _score_via_testclient(
     threads: int,
     texts: list[str],
 ) -> tuple[dict, list[int], list[float], str | None]:
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    os.environ["TRANSFORMERS_OFFLINE"] = "1"
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
-
-    import torch
-    from fastapi.testclient import TestClient
-
-    from src.serving.app import create_app
-    from src.serving.settings import Settings
-
-    payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    source_sha256 = payload.get("sha256_of_source") if isinstance(payload, dict) else None
-
-    settings = Settings(
-        checkpoint_path=checkpoint,
+    return score_via_testclient(
+        checkpoint=checkpoint,
         tokenizer_dir=tokenizer_dir,
         target=target,
-        decision_threshold=threshold,
-        max_batch=batch_size,
-        torch_num_threads=threads,
+        threshold=threshold,
+        batch_size=batch_size,
+        threads=threads,
+        texts=texts,
     )
-
-    preds: list[int] = []
-    scores: list[float] = []
-    with TestClient(create_app(settings=settings)) as client:
-        ready = client.get("/readyz")
-        if ready.status_code != 200:
-            raise RuntimeError(f"GET /readyz returned {ready.status_code}: {ready.text}")
-
-        info_resp = client.get("/v1/model")
-        if info_resp.status_code != 200:
-            raise RuntimeError(f"GET /v1/model returned {info_resp.status_code}: {info_resp.text}")
-        model_info = info_resp.json()
-
-        for start in range(0, len(texts), batch_size):
-            batch = texts[start : start + batch_size]
-            resp = client.post("/v1/predict/batch", json={"texts": batch})
-            if resp.status_code != 200:
-                raise RuntimeError(
-                    f"POST /v1/predict/batch returned {resp.status_code}: {resp.text}"
-                )
-            for item in resp.json()["predictions"]:
-                preds.append(int(item["label"]))
-                scores.append(float(item["score_positive"]))
-
-    return model_info, preds, scores, source_sha256
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

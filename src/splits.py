@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -38,8 +41,10 @@ def _load_merged_deduplicated_df(
             raise FileNotFoundError(
                 f"Required processed files missing at {data_file} or {feat_file}."
             )
-        df_feat = pd.read_csv(feat_file)
-        df = df.merge(df_feat[["id", target]], on="id")
+        df_feat = pd.read_csv(feat_file).drop_duplicates(subset=["id"])
+        extra_cols = [c for c in df_feat.columns if c != "id" and c not in df.columns]
+        merge_cols = ["id", *extra_cols]
+        df = df.merge(df_feat[merge_cols], on="id", how="inner")
 
     df = df.dropna(subset=["texto_original", target]).drop_duplicates(subset=["id"]).copy()
     df[target] = df[target].astype(int)
@@ -94,9 +99,9 @@ def build_temporal_holdout_split(
         )
 
     years = (
-        df["ano"].astype(int)
-        if "ano" in df.columns
-        else pd.to_datetime(df["signature_date"]).dt.year
+        pd.to_datetime(df["signature_date"]).dt.year
+        if "signature_date" in df.columns
+        else df["ano"].astype(int)
     )
 
     min_val_year = min(val_set)
@@ -203,4 +208,31 @@ def compute_parity_report(
         "f1_macro_ref": f1_ref,
         "f1_macro_srv": f1_srv,
         "abs_diff_macro_f1": float(abs(f1_ref - f1_srv)),
+    }
+
+
+def audit_corpus_duplicates(df: pd.DataFrame) -> dict[str, Any]:
+    """Audit duplicate IDs, (numero, ano) pairs, and normalized-text SHA-256 collisions (FR02)."""
+    dup_ids = int(df.duplicated(subset=["id"]).sum()) if "id" in df.columns else 0
+    if {"numero", "ano"}.issubset(df.columns):
+        dup_num_ano = int(df.duplicated(subset=["numero", "ano"]).sum())
+    else:
+        dup_num_ano = 0
+
+    dup_hashes = 0
+    unique_hashes = 0
+    if "texto_original" in df.columns:
+        hashes = [
+            hashlib.sha256(re.sub(r"\s+", " ", str(txt).strip().lower()).encode("utf-8")).hexdigest()
+            for txt in df["texto_original"].fillna("").tolist()
+        ]
+        unique_hashes = len(set(hashes))
+        dup_hashes = len(hashes) - unique_hashes
+
+    return {
+        "total_rows": int(len(df)),
+        "duplicate_ids": dup_ids,
+        "duplicate_numero_ano": dup_num_ano,
+        "duplicate_text_sha256": dup_hashes,
+        "unique_text_sha256": unique_hashes,
     }

@@ -8,7 +8,7 @@ import logging
 import re
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,18 @@ SENADO_VETOS_URL = "https://legis.senado.leg.br/dadosabertos/dados/ListaVetosAno
 
 _ARTICLE_RE = re.compile(r"\bArt\.\s*\d+", re.IGNORECASE)
 _PARAGRAPH_RE = re.compile(r"§\s*\d+|Par[aá]grafo\s+[uú]nico", re.IGNORECASE)
+_IDENT_RE = re.compile(r"\bMPV\s+(\d+)\s*/\s*(\d{4})\b", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ExtractionOutcome:
+    """Structured result returned by cascading MP text extraction."""
+
+    cascade: CascadeResult | None
+    plvs: list[dict[str, Any]]
+    n_pareceres: int
+    signature_date: str | None
+    conversion_status: str
 
 
 @dataclass(frozen=True)
@@ -40,6 +52,8 @@ class IngestionReport:
     scanned_only_skipped: int
     errors: int
     counts_by_year: dict[int, int]
+    senado_fallback_recovered: int = 0
+    conversion_diagnostics_by_year: dict[int, dict[str, int]] = field(default_factory=dict)
 
 
 def build_resilient_session() -> requests.Session:
@@ -248,13 +262,57 @@ class MPPLVCollector:
             "norma_gerada": norma,
         }
 
+    def fetch_senado_processos_by_year(
+        self, year: int
+    ) -> dict[tuple[int, int], dict[str, Any]]:
+        """Pre-index Senado /processo MPV entries for a year in a single request."""
+        try:
+            procs = self._get_json(
+                f"{SENADO_BASE}/processo",
+                params={"sigla": "MPV", "ano": year},
+            )
+        except Exception as exc:
+            logger.error("Failed Senado yearly processo index for year=%s: %s", year, exc)
+            self.errors += 1
+            return {}
+
+        index: dict[tuple[int, int], dict[str, Any]] = {}
+        if not isinstance(procs, list):
+            return index
+
+        for item in procs:
+            if not isinstance(item, dict):
+                continue
+            numero = _safe_int(item.get("numero"))
+            ano = _safe_int(item.get("ano")) or year
+            if numero is None:
+                ident = str(item.get("identificacao") or "")
+                match = _IDENT_RE.search(ident)
+                if match:
+                    numero = _safe_int(match.group(1))
+                    ano = _safe_int(match.group(2)) or year
+            if numero is None:
+                continue
+            index[(numero, ano)] = {
+                "senado_processo_id": item.get("id"),
+                "norma_gerada": item.get("normaGerada"),
+                "raw": item,
+            }
+        return index
+
     def _fetch_senado_fallback_docs(
-        self, mp_numero: int | None, mp_ano: int | None
+        self,
+        mp_numero: int | None,
+        mp_ano: int | None,
+        senado_proc: dict[str, Any] | None = None,
     ) -> list[tuple[str, str]]:
         if mp_numero is None or mp_ano is None:
             return []
-        diag = self.diagnose_conversion({"numero": mp_numero, "ano": mp_ano})
-        proc_id = diag.get("senado_processo_id")
+        if senado_proc is not None and senado_proc.get("senado_processo_id"):
+            proc_id = senado_proc.get("senado_processo_id")
+        else:
+            diag = self.diagnose_conversion({"numero": mp_numero, "ano": mp_ano})
+            proc_id = diag.get("senado_processo_id")
         if not proc_id:
             return []
         try:
@@ -285,7 +343,9 @@ class MPPLVCollector:
         mp_id: int,
         mp_numero: int | None,
         mp_ano: int | None,
-    ) -> tuple[CascadeResult | None, list[dict[str, Any]], int, str | None]:
+        senado_proc: dict[str, Any] | None = None,
+    ) -> ExtractionOutcome:
+        """Extract pre-sanction text via cascade and classify yearly conversion status."""
         try:
             rel = self._get_json(f"{CAMARA_BASE}/proposicoes/{mp_id}/relacionadas").get(
                 "dados", []
@@ -293,46 +353,62 @@ class MPPLVCollector:
         except Exception as exc:
             logger.error("Failed Camara relacionadas for mp_id=%s: %s", mp_id, exc)
             self.errors += 1
-            return None, [], 0, None
+            return ExtractionOutcome(None, [], 0, None, "unconverted_or_expired")
 
         rdfs = [r for r in rel if r.get("siglaTipo") == "RDF" and r.get("id") is not None]
         plvs = [r for r in rel if r.get("siglaTipo") == "PLV" and r.get("id") is not None]
         pareceres = [r for r in rel if r.get("siglaTipo") in {"PAR", "PRLP", "PRLE"}]
 
-        if not rdfs and not plvs:
-            return None, [], len(pareceres), None
+        has_camara_link = bool(rdfs or plvs)
+        has_senado_norma = bool(senado_proc and senado_proc.get("norma_gerada"))
+
+        if not has_camara_link and not has_senado_norma:
+            return ExtractionOutcome(None, [], len(pareceres), None, "unconverted_or_expired")
+
+        conv_status = "camara_linked" if has_camara_link else "senado_norma_only"
 
         # Order: latest Camara RDF -> Camara PLV -> Senado Avulso/Autografo
         url_candidates: list[tuple[str, str]] = []
         signature_date: str | None = None
 
-        for tier, group in (("camara_rdf", reversed(rdfs)), ("camara_plv", reversed(plvs))):
-            for item in group:
+        if has_camara_link:
+            for tier, group in (("camara_rdf", reversed(rdfs)), ("camara_plv", reversed(plvs))):
+                for item in group:
+                    try:
+                        det = self._get_json(f"{CAMARA_BASE}/proposicoes/{item['id']}").get(
+                            "dados", {}
+                        )
+                    except Exception as exc:
+                        logger.error("Failed Camara detail id=%s: %s", item["id"], exc)
+                        self.errors += 1
+                        continue
+                    if signature_date is None and det.get("dataApresentacao"):
+                        signature_date = str(det["dataApresentacao"])[:10]
+                    if det.get("urlInteiroTeor"):
+                        url_candidates.append((tier, str(det["urlInteiroTeor"])))
+
+            # Try Camara candidates first without downloading Senado unless needed
+            for tier, url in url_candidates:
                 try:
-                    det = self._get_json(f"{CAMARA_BASE}/proposicoes/{item['id']}").get("dados", {})
+                    raw_bytes = self._get_bytes(url)
                 except Exception as exc:
-                    logger.error("Failed Camara detail id=%s: %s", item["id"], exc)
+                    logger.warning("Failed PDF download tier=%s url=%s: %s", tier, url, exc)
                     self.errors += 1
                     continue
-                if signature_date is None and det.get("dataApresentacao"):
-                    signature_date = str(det["dataApresentacao"])[:10]
-                if det.get("urlInteiroTeor"):
-                    url_candidates.append((tier, str(det["urlInteiroTeor"])))
+                result = extract_with_cascade([(tier, raw_bytes)])
+                if result is not None:
+                    return ExtractionOutcome(result, plvs, len(pareceres), signature_date, conv_status)
 
-        # Try Camara candidates first without downloading Senado unless needed
-        for tier, url in url_candidates:
-            try:
-                raw_bytes = self._get_bytes(url)
-            except Exception as exc:
-                logger.warning("Failed PDF download tier=%s url=%s: %s", tier, url, exc)
-                self.errors += 1
-                continue
-            result = extract_with_cascade([(tier, raw_bytes)])
-            if result is not None:
-                return result, plvs, len(pareceres), signature_date
+        if signature_date is None and senado_proc:
+            raw_proc = senado_proc.get("raw") or {}
+            raw_date = raw_proc.get("dataApresentacao") or raw_proc.get("dataUltimaAtualizacao")
+            if raw_date:
+                signature_date = str(raw_date)[:10]
 
         # Fallback to Senado /processo/documento
-        for tier, url in self._fetch_senado_fallback_docs(mp_numero, mp_ano):
+        for tier, url in self._fetch_senado_fallback_docs(
+            mp_numero, mp_ano, senado_proc=senado_proc
+        ):
             try:
                 raw_bytes = self._get_bytes(url)
             except Exception as exc:
@@ -341,9 +417,9 @@ class MPPLVCollector:
                 continue
             result = extract_with_cascade([(tier, raw_bytes)])
             if result is not None:
-                return result, plvs, len(pareceres), signature_date
+                return ExtractionOutcome(result, plvs, len(pareceres), signature_date, conv_status)
 
-        return None, plvs, len(pareceres), signature_date
+        return ExtractionOutcome(None, plvs, len(pareceres), signature_date, conv_status)
 
     def run_pipeline(
         self,
@@ -360,12 +436,21 @@ class MPPLVCollector:
         clean_rows: list[dict[str, Any]] = []
         feat_rows: list[dict[str, Any]] = []
         counts_by_year: dict[int, int] = {}
+        diagnostics_by_year: dict[int, dict[str, int]] = {}
         total_mpvs = 0
         scanned_only_skipped = 0
+        total_senado_recovered = 0
 
         for year in range(start_year, end_year + 1):
             mpvs = self.fetch_mpvs_by_year(year)
+            senado_index = self.fetch_senado_processos_by_year(year)
             year_converted = 0
+            year_diag = {
+                "camara_linked": 0,
+                "senado_norma_only": 0,
+                "unconverted_or_expired": 0,
+                "senado_fallback_recovered": 0,
+            }
             for mp in mpvs:
                 mp_id = _safe_int(mp.get("id"))
                 if mp_id is None or mp_id in seen_ids:
@@ -379,31 +464,63 @@ class MPPLVCollector:
                 if meta_path.is_file() and text_path.is_file() and text_path.stat().st_size > 0:
                     meta = json.loads(meta_path.read_text(encoding="utf-8"))
                     text = text_path.read_text(encoding="utf-8")
+                    cached_status = str(meta.get("conversion_status") or "camara_linked")
+                    year_diag[cached_status] = year_diag.get(cached_status, 0) + 1
+                    if cached_status == "senado_norma_only":
+                        year_diag["senado_fallback_recovered"] += 1
+                        total_senado_recovered += 1
+                    plv_refs = meta.get("plv_refs") or []
+                    if plv_refs or meta.get("numero") is not None:
+                        teve_veto, veto_count = self.match_vetoes(
+                            _safe_int(meta.get("numero")),
+                            _safe_int(meta.get("ano")) or year,
+                            plv_refs,
+                            veto_index,
+                        )
+                        meta["teve_veto"] = teve_veto
+                        meta["veto_count"] = veto_count
                 else:
                     mp_numero = _safe_int(mp.get("numero"))
                     mp_ano = _safe_int(mp.get("ano")) or year
-                    cascade, plvs, n_pareceres, sig_date = self._extract_mp_text_cascade(
-                        mp_id, mp_numero, mp_ano
+                    senado_proc = (
+                        senado_index.get((mp_numero, mp_ano)) if mp_numero is not None else None
                     )
-                    if cascade is None:
-                        if plvs:
+                    outcome = self._extract_mp_text_cascade(
+                        mp_id, mp_numero, mp_ano, senado_proc=senado_proc
+                    )
+                    year_diag[outcome.conversion_status] = (
+                        year_diag.get(outcome.conversion_status, 0) + 1
+                    )
+                    if outcome.cascade is None:
+                        if outcome.plvs:
                             scanned_only_skipped += 1
                         continue
-                    teve_veto, veto_count = self.match_vetoes(mp_numero, mp_ano, plvs, veto_index)
-                    text = cascade.text
+                    if outcome.conversion_status == "senado_norma_only":
+                        year_diag["senado_fallback_recovered"] += 1
+                        total_senado_recovered += 1
+                    plv_refs = [
+                        {"numero": _safe_int(p.get("numero")), "ano": _safe_int(p.get("ano"))}
+                        for p in outcome.plvs
+                    ]
+                    teve_veto, veto_count = self.match_vetoes(
+                        mp_numero, mp_ano, plv_refs, veto_index
+                    )
+                    text = outcome.cascade.text
                     meta = {
                         "id": mp_id,
                         "numero": mp_numero,
                         "ano": mp_ano,
-                        "signature_date": sig_date or f"{mp_ano}-12-31",
+                        "signature_date": outcome.signature_date or f"{mp_ano}-12-31",
                         "ementa": mp.get("ementa", ""),
-                        "source_tier": cascade.source_tier,
-                        "has_plv": int(bool(plvs)),
-                        "n_pareceres": n_pareceres,
-                        "page_count": cascade.page_count,
+                        "source_tier": outcome.cascade.source_tier,
+                        "conversion_status": outcome.conversion_status,
+                        "has_plv": int(bool(outcome.plvs)),
+                        "plv_refs": plv_refs,
+                        "n_pareceres": outcome.n_pareceres,
+                        "page_count": outcome.cascade.page_count,
                         "teve_veto": teve_veto,
                         "veto_count": veto_count,
-                        "veto_marker_count": cascade.veto_marker_count,
+                        "veto_marker_count": outcome.cascade.veto_marker_count,
                     }
                     meta_path.write_text(
                         json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -429,6 +546,7 @@ class MPPLVCollector:
                 )
 
             counts_by_year[year] = year_converted
+            diagnostics_by_year[year] = year_diag
 
         df_clean = pd.DataFrame(clean_rows)
         df_feat = pd.DataFrame(feat_rows)
@@ -447,10 +565,12 @@ class MPPLVCollector:
             scanned_only_skipped=scanned_only_skipped,
             errors=self.errors,
             counts_by_year=counts_by_year,
+            senado_fallback_recovered=total_senado_recovered,
+            conversion_diagnostics_by_year=diagnostics_by_year,
         )
 
 
-def main(argv: list[str] | None = None) -> int:  # pragma: no cover
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Collect pre-sanction MP->PLV corpus and vetoes")
     parser.add_argument("--start-year", type=int, default=2015)
     parser.add_argument("--end-year", type=int, default=2026)
@@ -458,6 +578,8 @@ def main(argv: list[str] | None = None) -> int:  # pragma: no cover
     parser.add_argument("--base-dir", default="data/raw/mpv")
     parser.add_argument("--out-dir", default="data/processed")
     args = parser.parse_args(argv)
+    if args.sleep_seconds < 0.5:
+        parser.error("--sleep-seconds must be >= 0.5 for ethical rate limiting.")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
     collector = MPPLVCollector(

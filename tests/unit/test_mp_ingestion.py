@@ -349,3 +349,163 @@ def test_diagnose_conversion_detects_senado_norma_gerada_for_2024_anomaly(tmp_pa
     )
     assert diag["conversion_via_senado_norma"] is True
     assert diag["senado_processo_id"] == 999999
+
+
+def test_run_pipeline_recovers_2024_senado_norma_only_with_single_yearly_index(
+    tmp_path: Path,
+) -> None:
+    """Rescue converted 2024 MPVs lacking Camara /relacionadas using 1 Senado /processo call."""
+    raw_dir = tmp_path / "raw"
+    out_dir = tmp_path / "processed"
+    autografo_pdf = _make_text_pdf(
+        "Art. 1o Autografo recuperado do Senado Federal\n"
+        "para MPV convertida em 2024 sem PLV vinculado na Camara.\n"
+        "Art. 2o Disposicao transitoria e vigencia imediata."
+    )
+
+    processo_calls: list[dict | None] = []
+    doc_calls: list[dict | None] = []
+
+    class _FakeSession:
+        def get(self, url: str, params: dict | None = None, **kwargs: Any) -> _FakeResponse:
+            if url.endswith("/proposicoes") and params:
+                return _FakeResponse(
+                    json_data={
+                        "dados": [
+                            {"id": 202401, "numero": 1200, "ano": 2024, "ementa": "MP convertida"},
+                            {"id": 202402, "numero": 1201, "ano": 2024, "ementa": "MP caducada"},
+                        ],
+                        "links": [],
+                    }
+                )
+            if url.endswith("/relacionadas"):
+                return _FakeResponse(json_data={"dados": []})
+            if url.endswith("/processo"):
+                processo_calls.append(params)
+                return _FakeResponse(
+                    json_data=[
+                        {
+                            "id": 777001,
+                            "identificacao": "MPV 1200/2024",
+                            "dataApresentacao": "2024-03-10",
+                            "normaGerada": {"sigla": "LEI", "numero": "14900", "ano": "2024"},
+                        },
+                        {
+                            "id": 777002,
+                            "numero": 1201,
+                            "ano": 2024,
+                            "normaGerada": None,
+                        },
+                    ]
+                )
+            if url.endswith("/processo/documento"):
+                doc_calls.append(params)
+                return _FakeResponse(
+                    json_data=[
+                        {"siglaTipo": "AUTOGRAFO", "urlDocumento": "https://senado/pdf/auto_1200"}
+                    ]
+                )
+            if url == "https://senado/pdf/auto_1200":
+                return _FakeResponse(content=autografo_pdf)
+            if "ListaVetosAnoCN" in url:
+                return _FakeResponse(content=b"<ListaVetosAnoCN><Vetos/></ListaVetosAnoCN>")
+            return _FakeResponse(json_data={"dados": {}})
+
+    collector = MPPLVCollector(
+        base_dir=raw_dir,
+        out_dir=out_dir,
+        sleep_seconds=0.0,
+        session=_FakeSession(),  # type: ignore[arg-type]
+    )
+    report = collector.run_pipeline(start_year=2024, end_year=2024, max_veto_year=2024)
+
+    assert len(processo_calls) == 1
+    assert processo_calls[0] == {"sigla": "MPV", "ano": 2024}
+    assert doc_calls == [{"idProcesso": 777001}]
+    assert report.total_mpvs == 2
+    assert report.converted_with_text == 1
+    assert report.senado_fallback_recovered == 1
+    assert report.conversion_diagnostics_by_year[2024] == {
+        "camara_linked": 0,
+        "senado_norma_only": 1,
+        "unconverted_or_expired": 1,
+        "senado_fallback_recovered": 1,
+    }
+    import pandas as pd
+
+    df_clean = pd.read_csv(out_dir / "mp_plv_clean.csv")
+    assert df_clean.iloc[0]["source_tier"] == "senado_autografo"
+    assert df_clean.iloc[0]["signature_date"] == "2024-03-10"
+
+
+def test_resume_refreshes_vetoes_diagnostics_and_cli_rejects_fast_sleep(tmp_path: Path) -> None:
+    """Refresh veto labels and diagnostics on cached resume; reject --sleep-seconds < 0.5."""
+    from src.mp_ingestion import main as mp_main
+
+    with pytest.raises(SystemExit) as exc_info:
+        mp_main(["--sleep-seconds", "0.1"])
+    assert exc_info.value.code != 0
+
+    raw_dir = tmp_path / "raw"
+    out_dir = tmp_path / "processed"
+    raw_dir.mkdir(parents=True)
+
+    (raw_dir / "9001_meta.json").write_text(
+        json.dumps(
+            {
+                "id": 9001,
+                "numero": 1200,
+                "ano": 2024,
+                "signature_date": "2024-05-01",
+                "ementa": "MP cached",
+                "source_tier": "senado_autografo",
+                "conversion_status": "senado_norma_only",
+                "has_plv": 1,
+                "plv_refs": [{"numero": 12, "ano": 2024}],
+                "n_pareceres": 1,
+                "page_count": 2,
+                "teve_veto": 0,
+                "veto_count": 0,
+                "veto_marker_count": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (raw_dir / "9001_text.txt").write_text("Art. 1o Texto em cache.", encoding="utf-8")
+
+    veto_xml = b"""<?xml version="1.0" encoding="utf-8"?>
+    <ListaVetosAnoCN><Vetos><Veto>
+      <CodigoMateria>55555</CodigoMateria>
+      <MateriaVetada><Sigla>PLV</Sigla><Numero>12</Numero><Ano>2024</Ano></MateriaVetada>
+    </Veto></Vetos></ListaVetosAnoCN>"""
+
+    class _ResumeSession:
+        def get(self, url: str, params: dict | None = None, **kwargs: Any) -> _FakeResponse:
+            if url.endswith("/proposicoes") and params:
+                return _FakeResponse(
+                    json_data={
+                        "dados": [{"id": 9001, "numero": 1200, "ano": 2024, "ementa": "MP cached"}],
+                        "links": [],
+                    }
+                )
+            if url.endswith("/processo"):
+                return _FakeResponse(json_data=[])
+            if "ListaVetosAnoCN2024.xml" in url:
+                return _FakeResponse(content=veto_xml)
+            return _FakeResponse(content=b"<ListaVetosAnoCN><Vetos/></ListaVetosAnoCN>")
+
+    collector = MPPLVCollector(
+        base_dir=raw_dir,
+        out_dir=out_dir,
+        sleep_seconds=0.0,
+        session=_ResumeSession(),  # type: ignore[arg-type]
+    )
+    report = collector.run_pipeline(start_year=2024, end_year=2024, max_veto_year=2024)
+    assert report.senado_fallback_recovered == 1
+    assert report.conversion_diagnostics_by_year[2024]["senado_norma_only"] == 1
+
+    import pandas as pd
+
+    df_clean = pd.read_csv(out_dir / "mp_plv_clean.csv")
+    assert int(df_clean.iloc[0]["teve_veto"]) == 1
+    assert int(df_clean.iloc[0]["veto_count"]) == 1

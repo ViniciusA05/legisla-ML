@@ -156,3 +156,138 @@ def test_legacy_validation_split_equivalence_and_parity_report(tmp_path: Path) -
     assert report["max_abs_score_diff"] == pytest.approx(1.5e-4, abs=1e-12)
     assert report["mean_abs_score_diff"] == pytest.approx((1.5e-4 + 0.5e-4) / 6.0, abs=1e-12)
     assert report["abs_diff_macro_f1"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_load_deduplicated_corpus_merges_structural_features_without_suffixes(
+    tmp_path: Path,
+) -> None:
+    """Retain structural features and single target column when clean and features CSVs overlap."""
+    clean_path = tmp_path / "mp_plv_clean.csv"
+    feat_path = tmp_path / "mp_plv_features.csv"
+
+    clean_rows = [
+        {
+            "id": 1001,
+            "ano": 2022,
+            "signature_date": "2022-05-10",
+            "texto_original": "Art. 1o Texto A.",
+            "source_tier": "camara_plv",
+            "has_plv": 1,
+            "n_pareceres": 2,
+            "page_count": 4,
+            "teve_veto": 1,
+        },
+        {
+            "id": 1002,
+            "ano": 2023,
+            "signature_date": "2023-06-15",
+            "texto_original": "Art. 1o Texto B.",
+            "source_tier": "camara_rdf",
+            "has_plv": 0,
+            "n_pareceres": 1,
+            "page_count": 2,
+            "teve_veto": 0,
+        },
+    ]
+    feat_rows = [
+        {
+            "id": 1001,
+            "ano": 2022,
+            "char_count": 16,
+            "word_count": 4,
+            "n_artigos": 1,
+            "n_paragrafos": 0,
+            "has_plv": 1,
+            "n_pareceres": 2,
+            "page_count": 4,
+            "teve_veto": 1,
+        },
+        {
+            "id": 1002,
+            "ano": 2023,
+            "char_count": 16,
+            "word_count": 4,
+            "n_artigos": 1,
+            "n_paragrafos": 0,
+            "has_plv": 0,
+            "n_pareceres": 1,
+            "page_count": 2,
+            "teve_veto": 0,
+        },
+        # Duplicate ID row in features file
+        {
+            "id": 1001,
+            "ano": 2022,
+            "char_count": 16,
+            "word_count": 4,
+            "n_artigos": 1,
+            "n_paragrafos": 0,
+            "has_plv": 1,
+            "n_pareceres": 2,
+            "page_count": 4,
+            "teve_veto": 1,
+        },
+    ]
+    pd.DataFrame(clean_rows).to_csv(clean_path, index=False)
+    pd.DataFrame(feat_rows).to_csv(feat_path, index=False)
+
+    df = load_deduplicated_corpus(clean_path, features_path=feat_path, target="teve_veto")
+    assert len(df) == 2
+    assert "teve_veto" in df.columns
+    assert "teve_veto_x" not in df.columns
+    assert "teve_veto_y" not in df.columns
+    expected_features = {
+        "char_count",
+        "word_count",
+        "n_artigos",
+        "n_paragrafos",
+        "has_plv",
+        "n_pareceres",
+        "page_count",
+    }
+    assert expected_features.issubset(set(df.columns))
+
+
+def test_temporal_split_year_rollover_inner_join_and_duplicate_audit(tmp_path: Path) -> None:
+    """Partition by conversion signature_date across year rollover and audit near-duplicates."""
+    from src.splits import audit_corpus_duplicates
+
+    df = pd.DataFrame(
+        {
+            "id": ["mp-1", "mp-2", "mp-3", "mp-4"],
+            "numero": [100, 101, 101, 102],
+            "ano": [2020, 2021, 2022, 2023],
+            "signature_date": pd.to_datetime(
+                ["2020-08-01", "2022-03-15", "2023-05-10", "2024-06-20"]
+            ),
+            "texto_original": [
+                "Art. 1o Texto unico um.",
+                "Art. 1o Texto   repetido!",
+                "art. 1o texto repetido!",
+                "Art. 1o Texto unico quatro.",
+            ],
+            "teve_veto": [0, 1, 0, 1],
+        }
+    )
+
+    bundle = build_temporal_holdout_split(
+        df,
+        val_years=(2022, 2023),
+        holdout_years=(2024,),
+    )
+    assert list(bundle.train_idx) == [0]
+    assert list(bundle.val_idx) == [1, 2]
+    assert list(bundle.holdout_idx) == [3]
+
+    audit = audit_corpus_duplicates(df)
+    assert audit["duplicate_ids"] == 0
+    assert audit["duplicate_text_sha256"] == 1
+    assert audit["unique_text_sha256"] == 3
+
+    # Inner-join ID filter runs even when features CSV introduces zero extra columns
+    clean_p = tmp_path / "clean_same.csv"
+    feat_p = tmp_path / "feat_same.csv"
+    df[["id", "ano", "signature_date", "texto_original", "teve_veto"]].to_csv(clean_p, index=False)
+    df.iloc[:2][["id", "teve_veto"]].to_csv(feat_p, index=False)
+    merged = load_deduplicated_corpus(clean_p, features_path=feat_p, target="teve_veto")
+    assert set(merged["id"]) == {"mp-1", "mp-2"}
