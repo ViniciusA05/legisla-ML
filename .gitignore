@@ -247,3 +247,6 @@ models/
 reports/spike-g0/*.json
 reports/spike-g0/*.xml
 reports/feat-005/
+
+# Local issue tracker (see docs/agents/issue-tracker.md)
+.scratch/

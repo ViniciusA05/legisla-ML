@@ -22,7 +22,7 @@ Load the target playbook on demand when your task enters its branch:
 
 ### Issue tracker
 
-Issues live in GitHub Issues (`gh` CLI). See `docs/agents/issue-tracker.md`.
+Tickets live as git-ignored local markdown under `.scratch/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
