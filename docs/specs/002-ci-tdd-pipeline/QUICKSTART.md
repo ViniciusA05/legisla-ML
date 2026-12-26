@@ -4,7 +4,7 @@
 
 ## 1. Environment Setup (WSL2 Native Recommended)
 
-Running inside the native WSL2 directory (`~/projects/LegislaML`) provides >20x faster filesystem I/O than `/mnt/c/`:
+Running inside the native WSL2 directory (`~/projects/LegislaML`) provides >20x faster filesystem I/O than the Windows-mounted drives under `/mnt`:
 
 ```bash
 cd ~/projects/LegislaML
