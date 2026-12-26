@@ -27,6 +27,9 @@ jobs:
       - name: Run Ruff Linter
         run: make lint
 
+      - name: Check formatting
+        run: make format-check
+
   invariants:
     name: Repository Invariants
     runs-on: ubuntu-latest
