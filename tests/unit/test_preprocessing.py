@@ -74,7 +74,10 @@ def test_feature_extractor_metrics_and_pipeline(tmp_path):
                     {
                         "vides": {
                             "vide": [
-                                {"nomeNormaPosterior": "Veto parcial", "comentario": "Alteração e revogação parcial"},
+                                {
+                                    "nomeNormaPosterior": "Veto parcial",
+                                    "comentario": "Alteração e revogação parcial",
+                                },
                             ]
                         }
                     }

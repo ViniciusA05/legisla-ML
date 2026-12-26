@@ -119,7 +119,9 @@ def test_evaluate_classical_baselines_fold_scoped_no_scale_leakage() -> None:
         seed=42,
     )
     for name in results:
-        np.testing.assert_allclose(results[name].score_positive, results_repeat[name].score_positive)
+        np.testing.assert_allclose(
+            results[name].score_positive, results_repeat[name].score_positive
+        )
 
     with pytest.raises(ValueError, match="overlap"):
         evaluate_classical_baselines(
@@ -313,6 +315,8 @@ def test_evaluate_classical_baselines_edge_cases() -> None:
     from src.evaluation.baselines import predict_positive_scores
 
     dummy_pipe = Pipeline([("clf", DummyClassifier(strategy="most_frequent"))])
-    dummy_pipe.fit(df_single.iloc[train_idx]["texto_original"], df_single.iloc[train_idx]["teve_veto"])
+    dummy_pipe.fit(
+        df_single.iloc[train_idx]["texto_original"], df_single.iloc[train_idx]["teve_veto"]
+    )
     scores = predict_positive_scores(dummy_pipe, df_single.iloc[eval_idx]["texto_original"])
     np.testing.assert_allclose(scores, np.zeros(len(eval_idx)))

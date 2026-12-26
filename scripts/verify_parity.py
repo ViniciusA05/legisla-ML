@@ -73,9 +73,7 @@ def _score_via_http(
     _http_json("GET", f"{base}/readyz")
     model_info = _http_json("GET", f"{base}/v1/model")
     if model_info.get("target") != target:
-        raise RuntimeError(
-            f"Service target {model_info.get('target')!r} does not match {target!r}"
-        )
+        raise RuntimeError(f"Service target {model_info.get('target')!r} does not match {target!r}")
 
     preds: list[int] = []
     scores: list[float] = []
@@ -185,9 +183,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_ckpt_f1 = model_info.get("val_metrics", {}).get("f1_macro")
     checkpoint_f1 = float(raw_ckpt_f1) if raw_ckpt_f1 is not None else None
     abs_diff_expected = abs(f1_macro - args.expected_f1)
-    abs_diff_checkpoint = (
-        abs(f1_macro - checkpoint_f1) if checkpoint_f1 is not None else None
-    )
+    abs_diff_checkpoint = abs(f1_macro - checkpoint_f1) if checkpoint_f1 is not None else None
     passed = abs_diff_expected <= args.tolerance
 
     report = {

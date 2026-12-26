@@ -95,9 +95,7 @@ def evaluate_promotion_gate(
             if baseline in deltas:
                 ci_high = float(deltas[baseline]["ci_high"])
                 if ci_high < 0.0:
-                    reasons.append(
-                        f"non_inferiority_{baseline}_ci_high={ci_high:.4f} < 0.0"
-                    )
+                    reasons.append(f"non_inferiority_{baseline}_ci_high={ci_high:.4f} < 0.0")
 
         if (
             cfg.require_beat_or_match_champion

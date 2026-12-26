@@ -33,12 +33,8 @@ def test_stratified_bootstrap_ci_deterministic_and_classification_metrics() -> N
     for val in metrics.values():
         assert 0.0 <= val <= 1.0
 
-    ci_run1 = stratified_bootstrap_ci(
-        y_true, scores, threshold=0.5, n_bootstrap=2000, seed=42
-    )
-    ci_run2 = stratified_bootstrap_ci(
-        y_true, scores, threshold=0.5, n_bootstrap=2000, seed=42
-    )
+    ci_run1 = stratified_bootstrap_ci(y_true, scores, threshold=0.5, n_bootstrap=2000, seed=42)
+    ci_run2 = stratified_bootstrap_ci(y_true, scores, threshold=0.5, n_bootstrap=2000, seed=42)
     assert isinstance(ci_run1, BootstrapCI)
     assert ci_run1 == ci_run2
     assert 0.0 <= ci_run1.ci_low <= ci_run1.point <= ci_run1.ci_high <= 1.0
@@ -64,9 +60,7 @@ def test_paired_bootstrap_delta_ci_separation_and_identical_zero() -> None:
     scores_strong = np.array([0.1] * 29 + [0.7] + [0.2] + [0.9] * 14, dtype=np.float64)
     scores_weak = np.array([0.4] * 20 + [0.6] * 10 + [0.4] * 10 + [0.6] * 5, dtype=np.float64)
 
-    delta = paired_bootstrap_delta_ci(
-        y_true, scores_strong, scores_weak, n_bootstrap=2000, seed=42
-    )
+    delta = paired_bootstrap_delta_ci(y_true, scores_strong, scores_weak, n_bootstrap=2000, seed=42)
     assert delta.ci_low > 0.0
     assert delta.ci_low <= delta.point <= delta.ci_high
 
