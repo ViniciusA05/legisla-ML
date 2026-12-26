@@ -35,7 +35,10 @@ def _training_checkpoint(path, model=None, max_length=512):
                 "recall_veto": np.float64(0.5),
                 "classification_report": {"1": {"recall": np.float64(0.5)}},
             },
-            "config": {"model_name": "neuralmind/bert-base-portuguese-cased", "max_length": max_length},
+            "config": {
+                "model_name": "neuralmind/bert-base-portuguese-cased",
+                "max_length": max_length,
+            },
         },
         path,
     )

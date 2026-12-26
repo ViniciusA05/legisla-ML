@@ -132,10 +132,42 @@ def test_unbiased_continuous_early_stopping_and_patience(
     logged = _patch_mlflow_and_hf(monkeypatch, mock_backbone, mock_tokenizer)
 
     epoch_sequence = [
-        {"loss": 0.40, "pr_auc": 0.70, "f1_macro": 0.60, "accuracy": 0.6, "balanced_accuracy": 0.6, "precision_veto": 0.6, "recall_veto": 0.6},
-        {"loss": 0.55, "pr_auc": 0.65, "f1_macro": 0.95, "accuracy": 0.95, "balanced_accuracy": 0.95, "precision_veto": 0.95, "recall_veto": 0.95},
-        {"loss": 0.60, "pr_auc": 0.60, "f1_macro": 0.50, "accuracy": 0.5, "balanced_accuracy": 0.5, "precision_veto": 0.5, "recall_veto": 0.5},
-        {"loss": 0.70, "pr_auc": 0.50, "f1_macro": 0.40, "accuracy": 0.4, "balanced_accuracy": 0.4, "precision_veto": 0.4, "recall_veto": 0.4},
+        {
+            "loss": 0.40,
+            "pr_auc": 0.70,
+            "f1_macro": 0.60,
+            "accuracy": 0.6,
+            "balanced_accuracy": 0.6,
+            "precision_veto": 0.6,
+            "recall_veto": 0.6,
+        },
+        {
+            "loss": 0.55,
+            "pr_auc": 0.65,
+            "f1_macro": 0.95,
+            "accuracy": 0.95,
+            "balanced_accuracy": 0.95,
+            "precision_veto": 0.95,
+            "recall_veto": 0.95,
+        },
+        {
+            "loss": 0.60,
+            "pr_auc": 0.60,
+            "f1_macro": 0.50,
+            "accuracy": 0.5,
+            "balanced_accuracy": 0.5,
+            "precision_veto": 0.5,
+            "recall_veto": 0.5,
+        },
+        {
+            "loss": 0.70,
+            "pr_auc": 0.50,
+            "f1_macro": 0.40,
+            "accuracy": 0.4,
+            "balanced_accuracy": 0.4,
+            "precision_veto": 0.4,
+            "recall_veto": 0.4,
+        },
     ]
     call_idx = {"n": 0}
 
@@ -187,9 +219,33 @@ def test_unbiased_continuous_early_stopping_and_patience(
 
     # Test val_pr_auc selection mode (higher is better)
     pr_sequence = [
-        {"loss": 0.45, "pr_auc": 0.55, "f1_macro": 0.50, "accuracy": 0.5, "balanced_accuracy": 0.5, "precision_veto": 0.5, "recall_veto": 0.5},
-        {"loss": 0.65, "pr_auc": 0.88, "f1_macro": 0.72, "accuracy": 0.7, "balanced_accuracy": 0.7, "precision_veto": 0.7, "recall_veto": 0.7},
-        {"loss": 0.70, "pr_auc": 0.80, "f1_macro": 0.60, "accuracy": 0.6, "balanced_accuracy": 0.6, "precision_veto": 0.6, "recall_veto": 0.6},
+        {
+            "loss": 0.45,
+            "pr_auc": 0.55,
+            "f1_macro": 0.50,
+            "accuracy": 0.5,
+            "balanced_accuracy": 0.5,
+            "precision_veto": 0.5,
+            "recall_veto": 0.5,
+        },
+        {
+            "loss": 0.65,
+            "pr_auc": 0.88,
+            "f1_macro": 0.72,
+            "accuracy": 0.7,
+            "balanced_accuracy": 0.7,
+            "precision_veto": 0.7,
+            "recall_veto": 0.7,
+        },
+        {
+            "loss": 0.70,
+            "pr_auc": 0.80,
+            "f1_macro": 0.60,
+            "accuracy": 0.6,
+            "balanced_accuracy": 0.6,
+            "precision_veto": 0.6,
+            "recall_veto": 0.6,
+        },
     ]
     pr_idx = {"n": 0}
 
@@ -369,7 +425,9 @@ def test_run_evaluation_protocol_holdout_guard_and_end_to_end(tmp_path: Path) ->
     assert set(report["kfold_control"].keys()) == {"dummy", "tfidf_lr", "random_forest"}
     assert (tmp_path / "eval_out" / "evaluation_report.json").is_file()
 
-    loaded = json.loads((tmp_path / "eval_out" / "evaluation_report.json").read_text(encoding="utf-8"))
+    loaded = json.loads(
+        (tmp_path / "eval_out" / "evaluation_report.json").read_text(encoding="utf-8")
+    )
     assert loaded["models"]["legislabert"]["best_epoch"] == 2
 
     # Direct check of classical k-fold helper

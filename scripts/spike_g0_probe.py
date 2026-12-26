@@ -48,7 +48,9 @@ def build_session() -> requests.Session:
     return session
 
 
-def get_json(session: requests.Session, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def get_json(
+    session: requests.Session, url: str, params: dict[str, Any] | None = None
+) -> dict[str, Any]:
     time.sleep(SLEEP_SECONDS)
     resp = session.get(url, params=params, timeout=TIMEOUT, headers={"Accept": "application/json"})
     resp.raise_for_status()
@@ -92,7 +94,9 @@ def fetch_camara_mpvs(session: requests.Session, ano: int) -> tuple[list[dict[st
             record["has_inteiro_teor"] = bool(det.get("urlInteiroTeor"))
             record["situacao"] = (det.get("statusProposicao") or {}).get("descricaoSituacao")
 
-            rel = get_json(session, f"{CAMARA_BASE}/proposicoes/{pid}/relacionadas").get("dados", [])
+            rel = get_json(session, f"{CAMARA_BASE}/proposicoes/{pid}/relacionadas").get(
+                "dados", []
+            )
             for r in rel:
                 sigla = r.get("siglaTipo")
                 rid = r.get("id")
@@ -112,7 +116,9 @@ def fetch_camara_mpvs(session: requests.Session, ano: int) -> tuple[list[dict[st
                     if entry["urlInteiroTeor"]:
                         record["plv_ou_rdf_com_texto"] = True
                 elif sigla in {"PAR", "PRLP", "PRLE"}:
-                    record["pareceres"].append({"id": rid, "siglaTipo": sigla, "ementa": r.get("ementa")})
+                    record["pareceres"].append(
+                        {"id": rid, "siglaTipo": sigla, "ementa": r.get("ementa")}
+                    )
         except Exception as exc:
             logger.error("Camara detail error year=%s id=%s err=%s", ano, pid, exc)
             errors += 1
@@ -132,7 +138,9 @@ def fetch_senado_vetos(session: requests.Session, ano: int, out_dir: Path) -> tu
         root = ET.fromstring(resp.content)
         vetos = root.findall("./Vetos/Veto") or root.findall(".//Veto")
         mpv_vetos = sum(
-            1 for v in vetos if (v.findtext("./MateriaVetada/Sigla") or "").strip() in {"MPV", "PLV"}
+            1
+            for v in vetos
+            if (v.findtext("./MateriaVetada/Sigla") or "").strip() in {"MPV", "PLV"}
         )
         return len(vetos), mpv_vetos, 0
     except Exception as exc:

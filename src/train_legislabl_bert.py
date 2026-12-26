@@ -213,12 +213,8 @@ def evaluate(
     precision_1 = precision_score(all_labels, all_preds, pos_label=1, zero_division=0)
     recall_1 = recall_score(all_labels, all_preds, pos_label=1, zero_division=0)
     has_both_classes = len(set(all_labels)) > 1
-    pr_auc = (
-        float(average_precision_score(all_labels, all_scores)) if has_both_classes else 0.0
-    )
-    report = classification_report(
-        all_labels, all_preds, output_dict=True, zero_division=0
-    )
+    pr_auc = float(average_precision_score(all_labels, all_scores)) if has_both_classes else 0.0
+    report = classification_report(all_labels, all_preds, output_dict=True, zero_division=0)
 
     metrics = {
         "loss": float(avg_loss),
@@ -313,9 +309,7 @@ def run_fine_tuning(
     class_weights = calculate_class_weights(tr_labels, num_classes=2).to(device)
     criterion = nn.CrossEntropyLoss(weight=class_weights)
 
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=learning_rate, weight_decay=0.01
-    )
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01)
     steps_per_epoch = max(len(train_loader) // grad_accum_steps, 1)
     total_steps = steps_per_epoch * epochs
     warmup_steps = int(total_steps * 0.1)
@@ -358,9 +352,7 @@ def run_fine_tuning(
         epochs_without_improvement = 0
         stopped_early = False
         best_state_dict: dict[str, torch.Tensor] | None = None
-        best_model_path = os.path.join(
-            save_dir, f"best_legislabl_bert_{target_column}.pt"
-        )
+        best_model_path = os.path.join(save_dir, f"best_legislabl_bert_{target_column}.pt")
 
         for epoch in range(1, epochs + 1):
             train_loss = train_epoch(
@@ -481,12 +473,8 @@ if __name__ == "__main__":  # pragma: no cover
     parser.add_argument(
         "--batch-size", type=int, default=4, help="Physical micro-batch size per forward pass"
     )
-    parser.add_argument(
-        "--grad-accum", type=int, default=4, help="Gradient accumulation steps"
-    )
-    parser.add_argument(
-        "--lr", type=float, default=2e-5, help="AdamW initial learning rate"
-    )
+    parser.add_argument("--grad-accum", type=int, default=4, help="Gradient accumulation steps")
+    parser.add_argument("--lr", type=float, default=2e-5, help="AdamW initial learning rate")
     parser.add_argument(
         "--selection-metric",
         type=str,

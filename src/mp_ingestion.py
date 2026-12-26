@@ -262,9 +262,7 @@ class MPPLVCollector:
             "norma_gerada": norma,
         }
 
-    def fetch_senado_processos_by_year(
-        self, year: int
-    ) -> dict[tuple[int, int], dict[str, Any]]:
+    def fetch_senado_processos_by_year(self, year: int) -> dict[tuple[int, int], dict[str, Any]]:
         """Pre-index Senado /processo MPV entries for a year in a single request."""
         try:
             procs = self._get_json(
@@ -347,9 +345,7 @@ class MPPLVCollector:
     ) -> ExtractionOutcome:
         """Extract pre-sanction text via cascade and classify yearly conversion status."""
         try:
-            rel = self._get_json(f"{CAMARA_BASE}/proposicoes/{mp_id}/relacionadas").get(
-                "dados", []
-            )
+            rel = self._get_json(f"{CAMARA_BASE}/proposicoes/{mp_id}/relacionadas").get("dados", [])
         except Exception as exc:
             logger.error("Failed Camara relacionadas for mp_id=%s: %s", mp_id, exc)
             self.errors += 1
@@ -397,7 +393,9 @@ class MPPLVCollector:
                     continue
                 result = extract_with_cascade([(tier, raw_bytes)])
                 if result is not None:
-                    return ExtractionOutcome(result, plvs, len(pareceres), signature_date, conv_status)
+                    return ExtractionOutcome(
+                        result, plvs, len(pareceres), signature_date, conv_status
+                    )
 
         if signature_date is None and senado_proc:
             raw_proc = senado_proc.get("raw") or {}

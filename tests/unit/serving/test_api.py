@@ -106,7 +106,9 @@ def test_predict_rejects_invalid_input(client, payload):
 def test_batch_rejects_invalid_input(client, payload, code):
     response = client.post("/v1/predict/batch", json=payload)
     assert response.status_code == 422
-    assert response.json() == {"error": {"code": code, "message": response.json()["error"]["message"]}}
+    assert response.json() == {
+        "error": {"code": code, "message": response.json()["error"]["message"]}
+    }
 
 
 def test_health_ok_and_ready_after_warmup(client):
@@ -183,9 +185,7 @@ def test_build_default_bundle_loads_slim_checkpoint_offline(monkeypatch, tmp_pat
     monkeypatch.setattr(
         LegislaBERTClassifier,
         "from_config",
-        classmethod(
-            lambda cls, *a, **kw: cls(backbone=MockBertBackbone(hidden_size=768))
-        ),
+        classmethod(lambda cls, *a, **kw: cls(backbone=MockBertBackbone(hidden_size=768))),
     )
     settings = Settings(
         checkpoint_path=tmp_path / "slim.pt", tokenizer_dir=tmp_path, target="instavel"

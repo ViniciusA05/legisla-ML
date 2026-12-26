@@ -141,8 +141,7 @@ def tune_threshold(
         tau = float(tau_val)
         score = _fast_macro_f1(y_arr, score_arr, tau)
         if score > best_score or (
-            math.isclose(score, best_score, abs_tol=1e-12)
-            and abs(tau - 0.5) < abs(best_tau - 0.5)
+            math.isclose(score, best_score, abs_tol=1e-12) and abs(tau - 0.5) < abs(best_tau - 0.5)
         ):
             best_score = score
             best_tau = tau
@@ -244,10 +243,7 @@ def compute_fast_bootstrap_summary(
     if has_both_classes:
         score_boot = score_arr[boot_idx]
         pr_auc_vals = np.array(
-            [
-                float(average_precision_score(y_boot[b], score_boot[b]))
-                for b in range(n_bootstrap)
-            ],
+            [float(average_precision_score(y_boot[b], score_boot[b])) for b in range(n_bootstrap)],
             dtype=np.float64,
         )
     else:

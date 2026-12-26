@@ -223,7 +223,9 @@ def audit_corpus_duplicates(df: pd.DataFrame) -> dict[str, Any]:
     unique_hashes = 0
     if "texto_original" in df.columns:
         hashes = [
-            hashlib.sha256(re.sub(r"\s+", " ", str(txt).strip().lower()).encode("utf-8")).hexdigest()
+            hashlib.sha256(
+                re.sub(r"\s+", " ", str(txt).strip().lower()).encode("utf-8")
+            ).hexdigest()
             for txt in df["texto_original"].fillna("").tolist()
         ]
         unique_hashes = len(set(hashes))
