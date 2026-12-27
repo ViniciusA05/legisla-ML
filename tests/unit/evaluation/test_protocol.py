@@ -719,3 +719,336 @@ def test_protocol_register_mlflow_and_verify_slim_parity(
     assert "registry" in report
     assert report["registry"]["model_name"] == "legislabert-veto"
     assert report["models"]["legislabert"]["run_id"] == "run-default-1"
+
+
+# ---------------------------------------------------------------------------
+# FEAT-006 Seam S5: Protocol Extensions, CLI, Guards & Isolation (TC27-TC34)
+# ---------------------------------------------------------------------------
+
+
+def _make_feat006_df(
+    n_per_split: int = 8,
+) -> tuple[pd.DataFrame, np.ndarray, np.ndarray, np.ndarray]:
+    rows = []
+    for idx in range(n_per_split * 3):
+        label = idx % 2
+        tag = "POS" if label == 1 else "NEG"
+        rows.append(
+            {
+                "id": f"MP_{idx}",
+                "texto_original": f"Art. 1º {tag} " + " ".join(f"{tag}w{j}" for j in range(60)),
+                "teve_veto": label,
+                "ano": 2021 if idx < n_per_split else (2023 if idx < 2 * n_per_split else 2025),
+                "char_count": 400,
+                "word_count": 62,
+                "n_artigos": 1,
+                "n_paragrafos": 0,
+                "has_plv": 1,
+                "n_pareceres": 1,
+                "page_count": 2,
+            }
+        )
+    df = pd.DataFrame(rows)
+    train_idx = np.arange(0, n_per_split)
+    val_idx = np.arange(n_per_split, 2 * n_per_split)
+    ho_idx = np.arange(2 * n_per_split, 3 * n_per_split)
+    return df, train_idx, val_idx, ho_idx
+
+
+def test_tc27_tc28_model_key_predictions_persistence_and_default_compat(tmp_path: Path) -> None:
+    df, tr, va, ho = _make_feat006_df()
+
+    def _stub_runner(tr_t, va_t, tr_y, va_y, ho_t, ho_y):
+        return {
+            "val_scores": np.where(va_y == 1, 0.85, 0.15).astype(np.float64),
+            "holdout_scores": np.where(ho_y == 1, 0.80, 0.20).astype(np.float64),
+            "token_counts": np.full(len(ho_y), 65, dtype=np.int64),
+            "truncated_flags": np.zeros(len(ho_y), dtype=bool),
+            "best_epoch": 2,
+            "best_val_loss": 0.4,
+            "best_val_pr_auc": 0.9,
+            "peak_cuda_vram_mb": 200.0,
+            "best_model_path": str(tmp_path / "best.pt"),
+            "run_id": None,
+            "stopped_early": True,
+            "chunking_summary": {"train": {"n_docs": len(tr_y)}},
+            "val_aggregator_ablation": {"topk_3": {"tau_star": 0.5, "val_f1_macro_at_tau": 1.0}},
+        }
+
+    # TC27: custom model_key + passthrough + persisted predictions
+    custom_out = tmp_path / "hier"
+    rep_hier = run_evaluation_protocol(
+        df=df,
+        train_idx=tr,
+        val_idx=va,
+        holdout_idx=ho,
+        target="teve_veto",
+        n_bootstrap=40,
+        seed=42,
+        out_dir=custom_out,
+        log_to_mlflow=False,
+        bert_runner=_stub_runner,
+        model_key="legislabert_hier_topk3",
+    )
+    assert "legislabert_hier_topk3" in rep_hier["models"]
+    assert "chunking_summary" in rep_hier["models"]["legislabert_hier_topk3"]
+    assert "val_aggregator_ablation" in rep_hier["models"]["legislabert_hier_topk3"]
+    assert set(rep_hier["paired_comparisons"].keys()) == {"dummy", "tfidf_lr", "random_forest"}
+
+    persisted = json.loads((custom_out / "evaluation_report.json").read_text(encoding="utf-8"))
+    preds = persisted["predictions"]
+    assert preds["val_labels"] == df.iloc[va]["teve_veto"].astype(int).tolist()
+    assert preds["holdout_labels"] == df.iloc[ho]["teve_veto"].astype(int).tolist()
+    assert "legislabert_hier_topk3" in preds["val_scores"]
+    assert "legislabert_hier_topk3" in preds["holdout_scores"]
+
+    # TC28: default model_key remains "legislabert"
+    default_out = tmp_path / "default"
+    rep_def = run_evaluation_protocol(
+        df=df,
+        train_idx=tr,
+        val_idx=va,
+        holdout_idx=ho,
+        target="teve_veto",
+        n_bootstrap=40,
+        seed=42,
+        out_dir=default_out,
+        log_to_mlflow=False,
+        bert_runner=_stub_runner,
+    )
+    assert "legislabert" in rep_def["models"]
+    assert "predictions" in rep_def
+
+
+def test_tc29_compare_variant_reports_paired_delta_and_label_guard() -> None:
+    from src.evaluation.protocol import compare_variant_reports
+
+    y_ho = [0, 1, 0, 1, 0, 1, 0, 1]
+    rep_a = {
+        "models": {"legislabert_hier_topk3": {"tau_star": 0.5}},
+        "predictions": {
+            "holdout_labels": y_ho,
+            "holdout_scores": {"legislabert_hier_topk3": [0.1, 0.9, 0.2, 0.8, 0.1, 0.9, 0.2, 0.8]},
+        },
+    }
+    rep_b = {
+        "models": {"legislabert": {"tau_star": 0.5}},
+        "predictions": {
+            "holdout_labels": y_ho,
+            "holdout_scores": {"legislabert": [0.7, 0.2, 0.6, 0.3, 0.1, 0.9, 0.2, 0.8]},
+        },
+    }
+    cmp_out = compare_variant_reports(
+        rep_a,
+        rep_b,
+        model_key_a="legislabert_hier_topk3",
+        model_key_b="legislabert",
+        n_bootstrap=50,
+        seed=42,
+    )
+    assert cmp_out["model_a"] == "legislabert_hier_topk3"
+    assert cmp_out["model_b"] == "legislabert"
+    assert set(cmp_out["delta_f1_macro_ci_95"].keys()) == {"point", "ci_low", "ci_high"}
+    assert cmp_out["delta_f1_macro_ci_95"]["point"] > 0.0
+    assert "p_value" in cmp_out["mcnemar"]
+
+    bad_rep = {
+        "models": {"legislabert": {"tau_star": 0.5}},
+        "predictions": {"holdout_labels": [1] * 8, "holdout_scores": {"legislabert": [0.5] * 8}},
+    }
+    with pytest.raises(ValueError, match="holdout_labels"):
+        compare_variant_reports(rep_a, bad_rep, model_key_a="legislabert_hier_topk3")
+
+    with pytest.raises(ValueError, match="predictions"):
+        compare_variant_reports({"models": {}}, rep_b)
+
+
+def test_tc30_tc32_cli_parsing_and_register_model_fail_fast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import scripts.run_evaluation as eval_cli
+
+    # TC32: defaults keep FEAT-005 head_tail path intact
+    defaults = eval_cli.parse_args([])
+    assert defaults.chunking == "head_tail"
+    assert defaults.aggregation == "topk"
+    assert defaults.topk == 3
+    assert defaults.lse_temperature == pytest.approx(1.0)
+    assert defaults.chunk_overlap == 64
+    assert defaults.max_chunks_train == 16
+    assert defaults.max_chunks_infer is None
+
+    parsed = eval_cli.parse_args(
+        [
+            "--chunking",
+            "structural",
+            "--aggregation",
+            "lse",
+            "--topk",
+            "5",
+            "--lse-temperature",
+            "0.7",
+            "--chunk-overlap",
+            "32",
+            "--max-chunks-train",
+            "12",
+            "--max-chunks-infer",
+            "20",
+        ]
+    )
+    assert parsed.chunking == "structural"
+    assert parsed.aggregation == "lse"
+    assert parsed.topk == 5
+    assert parsed.lse_temperature == pytest.approx(0.7)
+    assert parsed.chunk_overlap == 32
+    assert parsed.max_chunks_train == 12
+    assert parsed.max_chunks_infer == 20
+
+    # TC30: fail-fast guard before corpus loading or protocol execution
+    called = False
+
+    def _boom(*args: Any, **kwargs: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("Should not be reached when --register-model is passed with chunking")
+
+    monkeypatch.setattr(eval_cli, "load_deduplicated_corpus", _boom)
+    monkeypatch.setattr(eval_cli, "run_evaluation_protocol", _boom)
+
+    for mode in ("structural", "fixed_window"):
+        with pytest.raises(ValueError, match="register-model"):
+            eval_cli.main(["--chunking", mode, "--register-model"])
+    assert called is False
+
+    # Programmatic defense-in-depth guard inside run_evaluation_protocol (I10)
+    df, tr, va, ho = _make_feat006_df(n_per_split=4)
+    runner_called = False
+
+    def _runner_boom(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        nonlocal runner_called
+        runner_called = True
+        raise AssertionError("bert_runner must not be called when register_model guard trips")
+
+    with pytest.raises(ValueError, match="register_model=True"):
+        run_evaluation_protocol(
+            df=df,
+            train_idx=tr,
+            val_idx=va,
+            holdout_idx=ho,
+            target="teve_veto",
+            register_model=True,
+            model_key="legislabert_hier_topk3",
+            log_to_mlflow=False,
+            bert_runner=_runner_boom,
+        )
+    assert runner_called is False
+
+
+def test_tc31_end_to_end_frozen_tau_star_invariant_to_holdout(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from src.chunking import ChunkConfig
+    from src.hierarchical import HierarchicalConfig, make_hierarchical_bert_runner
+    from tests.fixtures.synthetic_statutes import DeterministicMockTokenizer
+
+    df, tr, va, ho = _make_feat006_df(n_per_split=6)
+    tok = DeterministicMockTokenizer()
+    cfg = HierarchicalConfig(
+        chunk_config=ChunkConfig(strategy="structural", content_budget=40, window_overlap=8),
+        aggregation="topk",
+        topk=3,
+    )
+
+    def _run_with_ho_shift(ho_shift: float) -> float:
+        def _fake_ft(**kw: Any) -> Any:
+            return SimpleNamespace(
+                best_model_path=str(tmp_path / "best.pt"),
+                best_epoch=1,
+                best_val_loss=0.4,
+                best_val_pr_auc=0.8,
+                peak_cuda_vram_mb=128.0,
+                run_id=None,
+                stopped_early=False,
+            )
+
+        def _fake_predict(**kw: Any):
+            texts = kw["texts"]
+            # Use fixed val scores and perturb holdout scores via ho_shift
+            scores = np.array(
+                [0.82 if "POS" in t else 0.18 for t in texts],
+                dtype=np.float64,
+            )
+            return scores, np.full(len(texts), 30, dtype=np.int64), np.zeros(len(texts), dtype=bool)
+
+        call_count = 0
+
+        def _predict_spy(**kw: Any):
+            nonlocal call_count
+            call_count += 1
+            scores, counts, trunc = _fake_predict(**kw)
+            if call_count == 2:
+                scores = np.clip(scores + ho_shift, 0.01, 0.99)
+            return scores, counts, trunc
+
+        runner = make_hierarchical_bert_runner(
+            config=cfg,
+            model_name="mock/bert",
+            target="teve_veto",
+            epochs=1,
+            batch_size=4,
+            grad_accum_steps=4,
+            learning_rate=2e-5,
+            selection_metric="val_loss",
+            patience=1,
+            save_dir=tmp_path,
+            seed=42,
+            experiment_name="exp",
+            tracking_uri=None,
+            fine_tune_fn=_fake_ft,
+            predict_fn=_predict_spy,
+            tokenizer_obj=tok,
+        )
+        rep = run_evaluation_protocol(
+            df=df,
+            train_idx=tr,
+            val_idx=va,
+            holdout_idx=ho,
+            target="teve_veto",
+            n_bootstrap=30,
+            seed=42,
+            out_dir=tmp_path / f"out_{ho_shift}",
+            log_to_mlflow=False,
+            bert_runner=runner,
+            model_key="legislabert_hier_topk3",
+        )
+        return float(rep["models"]["legislabert_hier_topk3"]["tau_star"])
+
+    assert _run_with_ho_shift(0.0) == _run_with_ho_shift(0.15)
+
+
+def test_tc33_serving_safe_import_isolation() -> None:
+    import ast
+
+    forbidden = {"torch", "mlflow", "pandas"}
+    for module_path in (Path("src/chunking.py"), Path("src/hierarchical.py")):
+        tree = ast.parse(module_path.read_text(encoding="utf-8"))
+        top_level_imports: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top_level_imports.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top_level_imports.add(node.module.split(".")[0])
+        assert not (top_level_imports & forbidden), (
+            f"{module_path} imports forbidden top-level packages: {top_level_imports & forbidden}"
+        )
+
+
+def test_tc34_serving_parity_contracts_remain_intact() -> None:
+    import src.legislabert as lb
+    import src.serving.inference as inf
+
+    assert hasattr(lb, "head_tail_encode")
+    assert hasattr(lb, "LegislaBERTDataset")
+    assert hasattr(lb, "LegislaBERTClassifier")
+    assert hasattr(inf, "Predictor")

@@ -47,11 +47,40 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tracking-uri", default="sqlite:///mlflow.db")
     parser.add_argument("--model-registry-name", default="legislabert-veto")
     parser.add_argument("--out-dir", default="reports/feat-005")
+    parser.add_argument(
+        "--chunking",
+        default="head_tail",
+        choices=["head_tail", "structural", "fixed_window"],
+    )
+    parser.add_argument(
+        "--aggregation",
+        default="topk",
+        choices=["max", "mean", "topk", "lse"],
+    )
+    parser.add_argument("--topk", type=int, default=3)
+    parser.add_argument("--lse-temperature", type=float, default=1.0)
+    parser.add_argument("--chunk-overlap", type=int, default=64)
+    parser.add_argument("--max-chunks-train", type=int, default=16)
+    parser.add_argument("--max-chunks-infer", type=int, default=None)
     return parser.parse_args(argv)
+
+
+def _derive_model_key(chunking: str, aggregation: str, topk: int) -> str:
+    if chunking == "head_tail":
+        return "legislabert"
+    prefix = "legislabert_hier" if chunking == "structural" else "legislabert_win"
+    suffix = f"{aggregation}{topk}" if aggregation == "topk" else aggregation
+    return f"{prefix}_{suffix}"
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.chunking != "head_tail" and args.register_model:
+        raise ValueError(
+            "--register-model is disabled for hierarchical/window chunking arms in FEAT-006 "
+            "(ADR-0001/ADR-0003 serving parity is defined only for head_tail)."
+        )
+
     df = load_deduplicated_corpus(
         data_path=args.data_path,
         features_path=args.features_path,
@@ -62,6 +91,41 @@ def main(argv: list[str] | None = None) -> int:
         val_years=_parse_years(args.val_years),
         holdout_years=_parse_years(args.holdout_years),
     )
+
+    model_key = _derive_model_key(args.chunking, args.aggregation, args.topk)
+    bert_runner = None
+    if args.chunking != "head_tail":
+        from src.chunking import ChunkConfig
+        from src.hierarchical import HierarchicalConfig, make_hierarchical_bert_runner
+
+        hier_config = HierarchicalConfig(
+            chunk_config=ChunkConfig(
+                strategy=args.chunking,
+                window_overlap=args.chunk_overlap,
+                max_chunks_train=args.max_chunks_train,
+                max_chunks_infer=args.max_chunks_infer,
+            ),
+            aggregation=args.aggregation,
+            topk=args.topk,
+            lse_temperature=args.lse_temperature,
+        )
+        bert_runner = make_hierarchical_bert_runner(
+            config=hier_config,
+            model_name=args.model_name,
+            target=args.target,
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            grad_accum_steps=args.grad_accum,
+            learning_rate=args.lr,
+            selection_metric=args.selection_metric,
+            patience=args.patience,
+            save_dir=Path(args.out_dir) / "models",
+            seed=args.seed,
+            experiment_name="legislabl-bert-v2",
+            tracking_uri=args.tracking_uri,
+            tokenizer_dir_or_name=args.tokenizer_dir,
+        )
+
     report = run_evaluation_protocol(
         df=df,
         train_idx=split.train_idx,
@@ -83,6 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         tracking_uri=args.tracking_uri,
         model_registry_name=args.model_registry_name,
         out_dir=args.out_dir,
+        bert_runner=bert_runner,
+        model_key=model_key,
     )
     summary = {
         "splits": report["splits"],

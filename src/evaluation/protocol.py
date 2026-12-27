@@ -31,6 +31,7 @@ from src.evaluation.registry import AnalyticalGateCriteria, register_and_promote
 from src.splits import build_stratified_kfold_splits
 
 __all__ = [
+    "compare_variant_reports",
     "run_evaluation_protocol",
     "run_kfold_baselines_control",
     "validate_disjoint_splits",
@@ -188,8 +189,14 @@ def run_evaluation_protocol(
     out_dir: Path | str = "reports/feat-005",
     log_to_mlflow: bool = True,
     bert_runner: Callable[..., dict[str, Any]] | None = None,
+    model_key: str = "legislabert",
 ) -> dict[str, Any]:
     """Execute symmetric train-only fitting, val tau* tuning, and single-shot holdout scoring."""
+    if register_model and model_key != "legislabert":
+        raise ValueError(
+            f"register_model=True is disabled for non-default model_key {model_key!r} in FEAT-006 "
+            "(ADR-0001/ADR-0003 serving parity is defined only for head_tail / 'legislabert')."
+        )
     validate_disjoint_splits(train_idx, val_idx, holdout_idx)
     tr = np.asarray(train_idx, dtype=np.int64)
     va = np.asarray(val_idx, dtype=np.int64)
@@ -220,6 +227,7 @@ def run_evaluation_protocol(
     )
 
     models_report: dict[str, dict[str, Any]] = {}
+    val_scores_by_model: dict[str, np.ndarray] = {}
     holdout_scores_by_model: dict[str, np.ndarray] = {}
     tau_by_model: dict[str, float] = {}
 
@@ -237,6 +245,7 @@ def run_evaluation_protocol(
             y_holdout, ho_scores, threshold=tau_star, n_bootstrap=n_bootstrap, seed=seed
         )
 
+        val_scores_by_model[name] = np.asarray(pred.score_positive, dtype=np.float64)
         holdout_scores_by_model[name] = ho_scores
         tau_by_model[name] = tau_star
         models_report[name] = {
@@ -277,9 +286,10 @@ def run_evaluation_protocol(
         y_holdout, bert_ho_scores, threshold=bert_tau, n_bootstrap=n_bootstrap, seed=seed
     )
 
-    holdout_scores_by_model["legislabert"] = bert_ho_scores
-    tau_by_model["legislabert"] = bert_tau
-    models_report["legislabert"] = {
+    val_scores_by_model[model_key] = bert_val_scores
+    holdout_scores_by_model[model_key] = bert_ho_scores
+    tau_by_model[model_key] = bert_tau
+    models_report[model_key] = {
         "tau_star": float(bert_tau),
         "val_f1_macro_at_tau": float(bert_val_f1),
         "holdout_metrics": bert_ho_metrics,
@@ -292,6 +302,9 @@ def run_evaluation_protocol(
         "best_model_path": str(bert_out.get("best_model_path", "")),
         "run_id": bert_out.get("run_id") or None,
     }
+    for optional_key in ("chunking_summary", "val_aggregator_ablation"):
+        if optional_key in bert_out:
+            models_report[model_key][optional_key] = bert_out[optional_key]
 
     # 3. Paired bootstrap deltas and McNemar test against all classical baselines
     paired_comparisons: dict[str, dict[str, Any]] = {}
@@ -343,6 +356,14 @@ def run_evaluation_protocol(
         "models": models_report,
         "paired_comparisons": paired_comparisons,
         "error_analysis": error_analysis,
+        "predictions": {
+            "val_labels": y_val.astype(int).tolist(),
+            "holdout_labels": y_holdout.astype(int).tolist(),
+            "val_scores": {name: scores.tolist() for name, scores in val_scores_by_model.items()},
+            "holdout_scores": {
+                name: scores.tolist() for name, scores in holdout_scores_by_model.items()
+            },
+        },
     }
 
     if run_kfold_control:
@@ -361,7 +382,7 @@ def run_evaluation_protocol(
 
         slim_path = out_path / f"slim_{target}.pt"
         export_slim_checkpoint(
-            src=models_report["legislabert"]["best_model_path"],
+            src=models_report[model_key]["best_model_path"],
             dst=slim_path,
             target=target,
         )
@@ -380,7 +401,7 @@ def run_evaluation_protocol(
         registry_result = register_and_promote_champion(
             client=client,
             model_name=model_registry_name,
-            run_id=models_report["legislabert"]["run_id"],
+            run_id=models_report[model_key]["run_id"],
             artifact_uri=str(slim_path.resolve()),
             parity_report=parity_report,
             slim_sha256=slim_sha256,
@@ -419,9 +440,53 @@ def run_evaluation_protocol(
                     "holdout_pr_auc_bert": float(bert_ho_metrics["pr_auc"]),
                     "holdout_recall_pos_bert": float(bert_ho_metrics["recall_pos"]),
                     "bert_tau_star": float(bert_tau),
-                    "peak_cuda_vram_mb": float(models_report["legislabert"]["peak_cuda_vram_mb"]),
+                    "peak_cuda_vram_mb": float(models_report[model_key]["peak_cuda_vram_mb"]),
                 }
             )
             mlflow.log_artifact(str(report_path))
 
     return report
+
+
+def compare_variant_reports(
+    report_a: dict[str, Any],
+    report_b: dict[str, Any],
+    *,
+    model_key_a: str = "legislabert",
+    model_key_b: str = "legislabert",
+    n_bootstrap: int = 2000,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """Compare two persisted evaluation reports via paired bootstrap delta Macro-F1 and McNemar."""
+    if "predictions" not in report_a or "predictions" not in report_b:
+        raise ValueError("Both reports must include a 'predictions' block for paired comparison.")
+
+    preds_a = report_a["predictions"]
+    preds_b = report_b["predictions"]
+    labels_a = np.asarray(preds_a["holdout_labels"], dtype=np.int64)
+    labels_b = np.asarray(preds_b["holdout_labels"], dtype=np.int64)
+    if labels_a.shape != labels_b.shape or not np.array_equal(labels_a, labels_b):
+        raise ValueError("holdout_labels must match exactly in length and order across reports.")
+
+    scores_a = np.asarray(preds_a["holdout_scores"][model_key_a], dtype=np.float64)
+    scores_b = np.asarray(preds_b["holdout_scores"][model_key_b], dtype=np.float64)
+    tau_a = float(report_a["models"][model_key_a]["tau_star"])
+    tau_b = float(report_b["models"][model_key_b]["tau_star"])
+
+    delta_ci = paired_bootstrap_delta_ci(
+        y_true=labels_a,
+        scores_a=scores_a,
+        scores_b=scores_b,
+        threshold_a=tau_a,
+        threshold_b=tau_b,
+        n_bootstrap=n_bootstrap,
+        seed=seed,
+    )
+    bin_a = (scores_a >= tau_a).astype(np.int64)
+    bin_b = (scores_b >= tau_b).astype(np.int64)
+    return {
+        "model_a": model_key_a,
+        "model_b": model_key_b,
+        "delta_f1_macro_ci_95": asdict(delta_ci),
+        "mcnemar": mcnemar_test(labels_a, bin_a, bin_b),
+    }
