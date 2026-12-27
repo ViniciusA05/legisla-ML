@@ -63,7 +63,7 @@ def test_tc01_hierarchy_levels_on_whitespace_collapsed_text() -> None:
     assert any("Parágrafo único" in u.label for u in units if u.kind == "paragrafo")
 
 
-def test_tc02_preamble_and_trailer_detection() -> None:
+def test_tc02_ementa_and_trailer_detection() -> None:
     for trailer_marker in ("Sala das Sessões, em 10 de maio de 2024.", "ANEXO I tabela geral."):
         text = (
             "PROJETO DE LEI DE CONVERSÃO Nº 10, DE 2024. "
@@ -72,7 +72,7 @@ def test_tc02_preamble_and_trailer_detection() -> None:
             f"{trailer_marker}"
         )
         units = segment_legislative_text(text)
-        assert units[0].kind == "preamble"
+        assert units[0].kind == "ementa"
         assert units[0].level == 0
         assert "PROJETO DE LEI" in units[0].text
         assert units[-1].kind == "trailer"
@@ -388,3 +388,123 @@ def test_two_pointers_sliding_window_linear_encode_calls() -> None:
     for ch in chunks[1:]:
         reconstructed.extend(ch.text.split()[config.window_overlap :])
     assert " ".join(reconstructed) == text
+
+
+def test_sliding_window_no_duplicate_shrinking_suffix_before_long_word() -> None:
+    class _WordLenMockTokenizer:
+        """Counts 1 token per word unless word starts with 'LONG', encoding its suffix len."""
+
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            tokens: list[int] = []
+            for word in str(text).split():
+                count = int(word[4:]) if word.startswith("LONG") else 1
+                tokens.extend([1] * count)
+            return tokens
+
+    tokenizer = _WordLenMockTokenizer()
+    config = ChunkConfig(strategy="fixed_window", content_budget=10, window_overlap=8)
+
+    # Case A: 10 1-token words + 1 9-token word (fits budget=10, larger than budget - overlap=2)
+    text_a = " ".join([*(f"w{i}" for i in range(10)), "LONG9"])
+    chunks_a, fb_a = chunk_document(text_a, tokenizer, config)
+    assert fb_a is True
+    assert len(chunks_a) == 2
+    assert all(c.n_tokens <= 10 for c in chunks_a)
+    assert "LONG9" in chunks_a[-1].text
+    assert chunks_a[0].text != chunks_a[1].text
+
+    # Case B: 10 1-token words + 1 oversize 15-token word (char-split fallback)
+    class _CharOversizeMockTokenizer:
+        def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+            tokens: list[int] = []
+            for word in str(text).split():
+                count = len(word) if word.startswith("X") else 1
+                tokens.extend([1] * count)
+            return tokens
+
+    text_b = " ".join([*(f"w{i}" for i in range(10)), "X" * 15])
+    chunks_b, fb_b = chunk_document(text_b, _CharOversizeMockTokenizer(), config)
+    assert fb_b is True
+    assert len(chunks_b) == 3  # 1 word window + 2 char-split pieces of the 15-char word
+    assert all(c.n_tokens <= 10 for c in chunks_b)
+    assert chunks_b[0].text == " ".join(f"w{i}" for i in range(10))
+    assert "".join(c.text for c in chunks_b[1:]) == "X" * 15
+
+
+def test_chunk_census_cli_offline_smoke(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import json
+
+    import pandas as pd
+    import transformers
+
+    import scripts.chunk_census as census_cli
+
+    clean_path = tmp_path / "mp_plv_clean.csv"
+    feat_path = tmp_path / "mp_plv_features.csv"
+    out_path = tmp_path / "census_out.json"
+
+    rows = [
+        {
+            "id": 1,
+            "numero": 1,
+            "ano": 2020,
+            "signature_date": "2020-05-01",
+            "texto_original": f"Art. 1º {_words('tr', 60)}",
+            "teve_veto": 0,
+        },
+        {
+            "id": 2,
+            "numero": 2,
+            "ano": 2021,
+            "signature_date": "2021-05-01",
+            "texto_original": f"Art. 1º {_words('trb', 60)}",
+            "teve_veto": 1,
+        },
+        {
+            "id": 3,
+            "numero": 3,
+            "ano": 2022,
+            "signature_date": "2022-05-01",
+            "texto_original": f"Art. 1º {_words('va', 80)}",
+            "teve_veto": 0,
+        },
+        {
+            "id": 4,
+            "numero": 4,
+            "ano": 2024,
+            "signature_date": "2024-05-01",
+            "texto_original": f"Art. 1º {_words('ho', 80)}",
+            "teve_veto": 1,
+        },
+    ]
+    pd.DataFrame(rows).to_csv(clean_path, index=False)
+    pd.DataFrame([{"id": r["id"], "n_artigos": 1} for r in rows]).to_csv(feat_path, index=False)
+
+    monkeypatch.setattr(
+        transformers.AutoTokenizer,
+        "from_pretrained",
+        staticmethod(lambda *_a, **_kw: DeterministicMockTokenizer()),
+    )
+
+    rc = census_cli.main(
+        [
+            "--data-path",
+            str(clean_path),
+            "--features-path",
+            str(feat_path),
+            "--tokenizer-dir",
+            "mock-local-tokenizer",
+            "--strategy",
+            "structural",
+            "--max-chunks-train",
+            "16",
+            "--out-path",
+            str(out_path),
+        ]
+    )
+    assert rc == 0
+    assert out_path.is_file()
+    report = json.loads(out_path.read_text(encoding="utf-8"))
+    assert set(report["splits"].keys()) == {"train", "internal_val", "holdout"}
+    for split_summary in report["splits"].values():
+        assert split_summary["tokens_per_chunk_max"] <= 510

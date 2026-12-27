@@ -16,7 +16,7 @@ from src.hierarchical import (
     aggregate_document_margins,
     evaluate_aggregators_on_val,
     make_hierarchical_bert_runner,
-    probs_to_margins,
+    scores_to_margins,
 )
 from tests.fixtures.synthetic_statutes import DeterministicMockTokenizer
 
@@ -30,16 +30,16 @@ def _sigmoid(x: np.ndarray | float) -> np.ndarray | float:
 # ---------------------------------------------------------------------------
 
 
-def test_tc14_probs_to_margins_clipping_and_round_trip() -> None:
-    probs = np.array([0.0, 1e-9, 0.2, 0.5, 0.85, 1.0 - 1e-9, 1.0], dtype=np.float64)
-    margins = probs_to_margins(probs, eps=1e-6)
+def test_tc14_scores_to_margins_clipping_and_round_trip() -> None:
+    scores = np.array([0.0, 1e-9, 0.2, 0.5, 0.85, 1.0 - 1e-9, 1.0], dtype=np.float64)
+    margins = scores_to_margins(scores, eps=1e-6)
 
     assert np.all(np.isfinite(margins))
     lo = math.log(1e-6 / (1.0 - 1e-6))
     hi = math.log((1.0 - 1e-6) / 1e-6)
     assert np.all(margins >= lo - 1e-12)
     assert np.all(margins <= hi + 1e-12)
-    assert np.allclose(_sigmoid(margins[2:5]), probs[2:5], atol=1e-6)
+    assert np.allclose(_sigmoid(margins[2:5]), scores[2:5], atol=1e-6)
 
 
 def test_tc15_exact_closed_form_aggregators() -> None:
@@ -90,25 +90,25 @@ def test_tc16_algebraic_aggregation_invariants() -> None:
     assert mean_v <= lse_v <= max_v
 
     # K=1 identity
-    p1 = 0.73
-    m1 = probs_to_margins(np.array([p1]))
+    s1 = 0.73
+    m1 = scores_to_margins(np.array([s1]))
     for method in ("max", "mean", "topk", "lse"):
         s_doc = aggregate_document_margins(m1, method, topk=3, lse_temperature=1.0)
-        assert math.isclose(float(_sigmoid(s_doc)), p1, abs_tol=1e-6)
+        assert math.isclose(float(_sigmoid(s_doc)), s1, abs_tol=1e-6)
 
 
 def test_tc17_aggregate_chunk_scores_grouping_and_validation() -> None:
     # Interleaved chunks across 3 documents
-    chunk_probs = np.array([0.2, 0.9, 0.4, 0.8, 0.1, 0.6], dtype=np.float64)
+    chunk_scores = np.array([0.2, 0.9, 0.4, 0.8, 0.1, 0.6], dtype=np.float64)
     doc_index = [0, 2, 0, 1, 2, 1]
-    scores = aggregate_chunk_scores(chunk_probs, doc_index, n_docs=3, method="max")
+    scores = aggregate_chunk_scores(chunk_scores, doc_index, n_docs=3, method="max")
 
     assert scores.shape == (3,)
     assert np.all((scores > 0.0) & (scores < 1.0))
     assert np.allclose(scores, np.array([0.4, 0.8, 0.9]), atol=1e-6)
 
     with pytest.raises(ValueError, match="length"):
-        aggregate_chunk_scores(chunk_probs, [0, 1], n_docs=2)
+        aggregate_chunk_scores(chunk_scores, [0, 1], n_docs=2)
     with pytest.raises(ValueError, match="zero chunks"):
         aggregate_chunk_scores(np.array([0.5, 0.5]), [0, 0], n_docs=2)
     with pytest.raises(ValueError, match="out of range"):
@@ -124,11 +124,11 @@ def test_tc17_aggregate_chunk_scores_grouping_and_validation() -> None:
 
 
 def test_tc18_evaluate_aggregators_on_val_only() -> None:
-    val_chunk_probs = np.array([0.1, 0.2, 0.8, 0.9, 0.15, 0.7, 0.85, 0.3], dtype=np.float64)
+    val_chunk_scores = np.array([0.1, 0.2, 0.8, 0.9, 0.15, 0.7, 0.85, 0.3], dtype=np.float64)
     val_doc_index = [0, 0, 1, 1, 2, 3, 3, 2]
     val_labels = np.array([0, 1, 0, 1], dtype=np.int64)
 
-    result = evaluate_aggregators_on_val(val_chunk_probs, val_doc_index, val_labels)
+    result = evaluate_aggregators_on_val(val_chunk_scores, val_doc_index, val_labels)
     assert set(result.keys()) == {"max", "mean", "topk_1", "topk_3", "topk_5", "lse"}
     for entry in result.values():
         assert set(entry.keys()) == {"tau_star", "val_f1_macro_at_tau"}
@@ -157,8 +157,11 @@ def _make_long_doc(tag: str, n_words: int) -> str:
 
 
 def test_tc24_tc25_runner_contract_single_shot_holdout_and_val_only_ablation(
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    import src.hierarchical as hier_mod
+
     tokenizer = DeterministicMockTokenizer()
     cfg = HierarchicalConfig(
         chunk_config=ChunkConfig(
@@ -175,6 +178,33 @@ def test_tc24_tc25_runner_contract_single_shot_holdout_and_val_only_ablation(
     )
     ft_calls: list[dict] = []
     predict_calls: list[list[str]] = []
+    agg_calls: list[tuple[np.ndarray, str, int]] = []
+    ablation_calls: list[tuple[np.ndarray, np.ndarray]] = []
+
+    orig_agg = hier_mod.aggregate_chunk_scores
+    orig_ablate = hier_mod.evaluate_aggregators_on_val
+
+    def _agg_spy(chunk_scores, doc_index, n_docs, method="topk", *, topk=3, lse_temperature=1.0):
+        agg_calls.append((np.asarray(chunk_scores, dtype=np.float64), method, int(topk)))
+        return orig_agg(
+            chunk_scores,
+            doc_index,
+            n_docs,
+            method=method,
+            topk=topk,
+            lse_temperature=lse_temperature,
+        )
+
+    def _ablate_spy(val_chunk_scores, val_doc_index, val_labels, *, lse_temperature=1.0):
+        ablation_calls.append(
+            (np.asarray(val_chunk_scores, dtype=np.float64), np.asarray(val_labels, dtype=np.int64))
+        )
+        return orig_ablate(
+            val_chunk_scores, val_doc_index, val_labels, lse_temperature=lse_temperature
+        )
+
+    monkeypatch.setattr(hier_mod, "aggregate_chunk_scores", _agg_spy)
+    monkeypatch.setattr(hier_mod, "evaluate_aggregators_on_val", _ablate_spy)
 
     def _fake_ft(**kwargs):
         ft_calls.append(kwargs)
@@ -190,8 +220,12 @@ def test_tc24_tc25_runner_contract_single_shot_holdout_and_val_only_ablation(
 
     def _fake_predict(*, checkpoint_path, texts, tokenizer_dir_or_name, batch_size):
         predict_calls.append(list(texts))
-        # Deterministic scores distinguishing docs by tag
-        scores = np.array([0.85 if "POS" in t else 0.15 for t in texts], dtype=np.float64)
+        # Distinguish val vs holdout chunk score arrays cleanly for spy assertions
+        is_ho = all("HO" in t for t in texts)
+        if is_ho:
+            scores = np.array([0.81 if "POS" in t else 0.19 for t in texts], dtype=np.float64)
+        else:
+            scores = np.array([0.85 if "POS" in t else 0.15 for t in texts], dtype=np.float64)
         token_counts = np.array([len(t.split()) for t in texts], dtype=np.int64)
         truncated = np.zeros(len(texts), dtype=bool)
         return scores, token_counts, truncated
@@ -240,6 +274,25 @@ def test_tc24_tc25_runner_contract_single_shot_holdout_and_val_only_ablation(
     assert all("VA" in t for t in predict_calls[0])
     assert all("HO" in t for t in predict_calls[1])
 
+    # TC25 spies: holdout scores aggregated exactly once with primary topk(k=3),
+    # and never passed to evaluate_aggregators_on_val (called once on val only).
+    assert len(ablation_calls) == 1
+    assert set(np.unique(ablation_calls[0][0]).tolist()) == {0.15, 0.85}
+    assert ablation_calls[0][1].tolist() == [1, 0]
+
+    ho_agg_calls = [
+        (method, k)
+        for scores, method, k in agg_calls
+        if set(np.unique(scores).tolist()).issubset({0.19, 0.81})
+    ]
+    assert ho_agg_calls == [("topk", 3)]
+    primary_val_agg_calls = [
+        (method, k)
+        for scores, method, k in agg_calls[:2]
+        if set(np.unique(scores).tolist()).issubset({0.15, 0.85})
+    ]
+    assert primary_val_agg_calls == [("topk", 3)]
+
     required_keys = {
         "val_scores",
         "holdout_scores",
@@ -271,7 +324,10 @@ def test_tc24_tc25_runner_contract_single_shot_holdout_and_val_only_ablation(
     }
 
 
-def test_tc26_runner_raises_on_chunk_truncation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fail_on,expected_split", [("val", "validation"), ("holdout", "holdout")])
+def test_tc26_runner_raises_on_chunk_truncation(
+    fail_on: str, expected_split: str, tmp_path: Path
+) -> None:
     tokenizer = DeterministicMockTokenizer()
     cfg = HierarchicalConfig(
         chunk_config=ChunkConfig(strategy="structural", content_budget=40, window_overlap=8),
@@ -294,7 +350,10 @@ def test_tc26_runner_raises_on_chunk_truncation(tmp_path: Path) -> None:
         scores = np.full(len(texts), 0.5, dtype=np.float64)
         counts = np.full(len(texts), 512, dtype=np.int64)
         trunc = np.zeros(len(texts), dtype=bool)
-        if len(trunc) > 1:
+        is_target_split = (fail_on == "val" and all("VA" in t for t in texts)) or (
+            fail_on == "holdout" and all("HO" in t for t in texts)
+        )
+        if is_target_split and len(trunc) > 1:
             trunc[1] = True
         return scores, counts, trunc
 
@@ -317,7 +376,7 @@ def test_tc26_runner_raises_on_chunk_truncation(tmp_path: Path) -> None:
         tokenizer_obj=tokenizer,
     )
 
-    with pytest.raises(RuntimeError, match="truncat"):
+    with pytest.raises(RuntimeError, match=expected_split):
         runner(
             [_make_long_doc("TR", 80)],
             [_make_long_doc("VA", 80)],

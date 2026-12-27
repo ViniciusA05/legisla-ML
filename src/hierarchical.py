@@ -31,9 +31,9 @@ def _sigmoid(x: np.ndarray | float) -> np.ndarray | float:
     return 1.0 / (1.0 + np.exp(-x))
 
 
-def probs_to_margins(probs: np.ndarray, eps: float = 1e-6) -> np.ndarray:
-    """Clip positive probabilities to [eps, 1 - eps] and return logit margins log(p / (1 - p))."""
-    arr = np.asarray(probs, dtype=np.float64)
+def scores_to_margins(scores: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+    """Clip positive-class scores (score_positive) to [eps, 1 - eps] and return logit margins log(s / (1 - s))."""
+    arr = np.asarray(scores, dtype=np.float64)
     clipped = np.clip(arr, eps, 1.0 - eps)
     return np.log(clipped / (1.0 - clipped))
 
@@ -73,7 +73,7 @@ def aggregate_document_margins(
 
 
 def aggregate_chunk_scores(
-    chunk_probs: np.ndarray,
+    chunk_scores: np.ndarray,
     doc_index: Sequence[int],
     n_docs: int,
     method: AggregationMethod = "topk",
@@ -81,18 +81,18 @@ def aggregate_chunk_scores(
     topk: int = 3,
     lse_temperature: float = 1.0,
 ) -> np.ndarray:
-    """Group chunk positive scores by doc_index and return sigmoid(S_doc) of shape (n_docs,)."""
-    probs = np.asarray(chunk_probs, dtype=np.float64)
-    if probs.ndim != 1 or len(probs) != len(doc_index):
+    """Group chunk positive-class scores by doc_index and return sigmoid(S_doc) of shape (n_docs,)."""
+    scores = np.asarray(chunk_scores, dtype=np.float64)
+    if scores.ndim != 1 or len(scores) != len(doc_index):
         raise ValueError(
-            f"chunk_probs and doc_index must have matching 1D length "
-            f"(got {probs.shape} vs {len(doc_index)})."
+            f"chunk_scores and doc_index must have matching 1D length "
+            f"(got {scores.shape} vs {len(doc_index)})."
         )
     if n_docs <= 0:
         raise ValueError(f"n_docs must be > 0, got {n_docs}.")
 
     grouped: list[list[float]] = [[] for _ in range(n_docs)]
-    margins = probs_to_margins(probs)
+    margins = scores_to_margins(scores)
     for margin, d_idx in zip(margins, doc_index):
         if d_idx < 0 or d_idx >= n_docs:
             raise ValueError(f"doc_index value {d_idx} is out of range [0, {n_docs}).")
@@ -112,7 +112,7 @@ def aggregate_chunk_scores(
 
 
 def evaluate_aggregators_on_val(
-    val_chunk_probs: np.ndarray,
+    val_chunk_scores: np.ndarray,
     val_doc_index: Sequence[int],
     val_labels: np.ndarray,
     *,
@@ -132,7 +132,7 @@ def evaluate_aggregators_on_val(
     results: dict[str, dict[str, float]] = {}
     for name, method, k in specs:
         scores = aggregate_chunk_scores(
-            val_chunk_probs,
+            val_chunk_scores,
             val_doc_index,
             n_docs=n_docs,
             method=method,
@@ -145,6 +145,29 @@ def evaluate_aggregators_on_val(
             "val_f1_macro_at_tau": float(val_f1),
         }
     return results
+
+
+def _predict_and_check_truncation(
+    pred_callable: Callable[..., tuple[np.ndarray, np.ndarray, np.ndarray]],
+    *,
+    checkpoint_path: str,
+    texts: list[str],
+    tokenizer_dir_or_name: str,
+    batch_size: int,
+    split_name: str,
+) -> np.ndarray:
+    """Run chunk inference and hard-fail if any chunk is truncated (I2)."""
+    chunk_scores, _, trunc = pred_callable(
+        checkpoint_path=checkpoint_path,
+        texts=texts,
+        tokenizer_dir_or_name=tokenizer_dir_or_name,
+        batch_size=batch_size,
+    )
+    if np.any(trunc):
+        raise RuntimeError(
+            f"Detected {int(np.sum(trunc))} truncated {split_name} chunk(s) (violates I2)."
+        )
+    return chunk_scores
 
 
 def make_hierarchical_bert_runner(
@@ -241,27 +264,22 @@ def make_hierarchical_bert_runner(
         )
 
         eval_batch_size = max(batch_size, 16)
-        val_chunk_scores, _, val_trunc = pred_callable(
+        val_chunk_scores = _predict_and_check_truncation(
+            pred_callable,
             checkpoint_path=ft.best_model_path,
             texts=va_corpus.texts,
             tokenizer_dir_or_name=tok_source,
             batch_size=eval_batch_size,
+            split_name="validation",
         )
-        if np.any(val_trunc):
-            raise RuntimeError(
-                f"Detected {int(np.sum(val_trunc))} truncated validation chunk(s) (violates I2)."
-            )
-
-        ho_chunk_scores, _, ho_trunc = pred_callable(
+        ho_chunk_scores = _predict_and_check_truncation(
+            pred_callable,
             checkpoint_path=ft.best_model_path,
             texts=ho_corpus.texts,
             tokenizer_dir_or_name=tok_source,
             batch_size=eval_batch_size,
+            split_name="holdout",
         )
-        if np.any(ho_trunc):
-            raise RuntimeError(
-                f"Detected {int(np.sum(ho_trunc))} truncated holdout chunk(s) (violates I2)."
-            )
 
         # Primary pre-registered aggregation only (single-shot on holdout, I6).
         val_scores = aggregate_chunk_scores(

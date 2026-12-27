@@ -192,6 +192,11 @@ def run_evaluation_protocol(
     model_key: str = "legislabert",
 ) -> dict[str, Any]:
     """Execute symmetric train-only fitting, val tau* tuning, and single-shot holdout scoring."""
+    if register_model and model_key != "legislabert":
+        raise ValueError(
+            f"register_model=True is disabled for non-default model_key {model_key!r} in FEAT-006 "
+            "(ADR-0001/ADR-0003 serving parity is defined only for head_tail / 'legislabert')."
+        )
     validate_disjoint_splits(train_idx, val_idx, holdout_idx)
     tr = np.asarray(train_idx, dtype=np.int64)
     va = np.asarray(val_idx, dtype=np.int64)

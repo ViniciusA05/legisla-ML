@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 ChunkingStrategy = Literal["structural", "fixed_window"]
 StructuralLevel = Literal[0, 1, 2, 3, 4]
-UnitKind = Literal["preamble", "artigo", "paragrafo", "inciso", "alinea", "trailer", "fallback"]
+UnitKind = Literal["ementa", "artigo", "paragrafo", "inciso", "alinea", "trailer", "fallback"]
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
@@ -38,6 +38,16 @@ class StructuralUnit:
     kind: UnitKind
     label: str
     text: str
+
+
+@dataclass(frozen=True)
+class _ChunkAtom:
+    """Internal packable span before merging into final Chunk objects."""
+
+    text: str
+    n_tokens: int
+    level_summary: str
+    fallback_used: bool
 
 
 @dataclass(frozen=True)
@@ -112,9 +122,10 @@ def segment_legislative_text(text: str) -> list[StructuralUnit]:
     body_end = trailer_match.start() if trailer_match is not None else len(norm)
 
     units: list[StructuralUnit] = []
-    preamble_text = norm[:first_art_start].strip()
-    if preamble_text:
-        units.append(StructuralUnit(level=0, kind="preamble", label="", text=preamble_text))
+    # Leading block before the first Art. marker covers epigraph, Ementa, and any PDF header.
+    ementa_text = norm[:first_art_start].strip()
+    if ementa_text:
+        units.append(StructuralUnit(level=0, kind="ementa", label="", text=ementa_text))
 
     body_text = norm[first_art_start:body_end]
     hits: list[tuple[int, StructuralLevel, UnitKind, str]] = []
@@ -149,9 +160,9 @@ def _split_oversize_word_by_chars(
     tokenizer: Any,
     content_budget: int,
     label_summary: str,
-) -> list[tuple[str, int, str, bool]]:
+) -> list[_ChunkAtom]:
     """Split a single unbroken word by characters so every piece fits content_budget."""
-    pieces: list[tuple[str, int, str, bool]] = []
+    pieces: list[_ChunkAtom] = []
     start = 0
     n = len(word)
     while start < n:
@@ -166,7 +177,14 @@ def _split_oversize_word_by_chars(
             else:
                 hi = mid - 1
         piece = word[start : start + best_len]
-        pieces.append((piece, _count_tokens(piece, tokenizer), label_summary, True))
+        pieces.append(
+            _ChunkAtom(
+                text=piece,
+                n_tokens=_count_tokens(piece, tokenizer),
+                level_summary=label_summary,
+                fallback_used=True,
+            )
+        )
         start += best_len
     return pieces
 
@@ -177,14 +195,14 @@ def _split_word_sliding_window(
     content_budget: int,
     window_overlap: int,
     label_summary: str = "fallback",
-) -> list[tuple[str, int, str, bool]]:
+) -> list[_ChunkAtom]:
     """Split text via an O(n) Two Pointers word-level sliding window bounded by content_budget."""
     words = text.split()
     if not words:
         return []
 
     word_tokens = [_count_tokens(w, tokenizer) for w in words]
-    pieces: list[tuple[str, int, str, bool]] = []
+    pieces: list[_ChunkAtom] = []
     start = 0
     end = 0
     acc = 0
@@ -220,19 +238,32 @@ def _split_word_sliding_window(
             window_text = " ".join(words[start:end])
             actual_tokens = _count_tokens(window_text, tokenizer)
 
-        pieces.append((window_text, actual_tokens, label_summary, True))
+        pieces.append(
+            _ChunkAtom(
+                text=window_text,
+                n_tokens=actual_tokens,
+                level_summary=label_summary,
+                fallback_used=True,
+            )
+        )
         if end >= n_words:
             break
 
-        # Step back by up to window_overlap tokens (counting from the tail), ensuring progress >= 1.
-        if window_overlap <= 0:
+        # Cap carried overlap so words[end] is guaranteed to fit in the next window
+        # (or advance directly to end if words[end] itself exceeds content_budget).
+        if window_overlap <= 0 or word_tokens[end] > content_budget:
+            effective_overlap = 0
+        else:
+            effective_overlap = min(window_overlap, content_budget - word_tokens[end])
+
+        if effective_overlap <= 0:
             next_start = end
         else:
             overlap_tokens = 0
             overlap_words = 0
             for back_idx in range(end - 1, start, -1):
                 w_tok = word_tokens[back_idx]
-                if overlap_tokens + w_tok > window_overlap:
+                if overlap_tokens + w_tok > effective_overlap:
                     break
                 overlap_tokens += w_tok
                 overlap_words += 1
@@ -265,12 +296,19 @@ def _expand_group_to_fitting_atoms(
     content_budget: int,
     window_overlap: int,
     current_max_level: int,
-) -> list[tuple[str, int, str, bool]]:
+) -> list[_ChunkAtom]:
     """Recursively expand oversize structural groups down the LC 95/1998 hierarchy."""
     joined = " ".join(u.text for u in units)
     joined_tokens = _count_tokens(joined, tokenizer)
     if joined_tokens <= content_budget:
-        return [(joined, joined_tokens, _summarize_kinds([u.kind for u in units]), False)]
+        return [
+            _ChunkAtom(
+                text=joined,
+                n_tokens=joined_tokens,
+                level_summary=_summarize_kinds([u.kind for u in units]),
+                fallback_used=False,
+            )
+        ]
 
     # Single indivisible unit exceeds budget: fall back to word/char sliding window.
     if len(units) == 1:
@@ -286,7 +324,7 @@ def _expand_group_to_fitting_atoms(
     for next_level in range(current_max_level + 1, 5):
         subgroups = _group_units_by_max_level(units, max_level=next_level)
         if len(subgroups) > 1:
-            atoms: list[tuple[str, int, str, bool]] = []
+            atoms: list[_ChunkAtom] = []
             for subgroup in subgroups:
                 atoms.extend(
                     _expand_group_to_fitting_atoms(
@@ -304,7 +342,14 @@ def _expand_group_to_fitting_atoms(
     for unit in units:
         u_tokens = _count_tokens(unit.text, tokenizer)
         if u_tokens <= content_budget:
-            atoms.append((unit.text, u_tokens, unit.kind, False))
+            atoms.append(
+                _ChunkAtom(
+                    text=unit.text,
+                    n_tokens=u_tokens,
+                    level_summary=unit.kind,
+                    fallback_used=False,
+                )
+            )
         else:
             atoms.extend(
                 _split_word_sliding_window(
@@ -319,7 +364,7 @@ def _expand_group_to_fitting_atoms(
 
 
 def _pack_atoms_greedily(
-    atoms: Sequence[tuple[str, int, str, bool]],
+    atoms: Sequence[_ChunkAtom],
     tokenizer: Any,
     content_budget: int,
 ) -> list[Chunk]:
@@ -328,6 +373,13 @@ def _pack_atoms_greedily(
     buf_texts: list[str] = []
     buf_kinds: list[str] = []
     buf_fallback = False
+
+    def _append(atom: _ChunkAtom) -> None:
+        nonlocal buf_fallback
+        buf_texts.append(atom.text)
+        buf_kinds.extend(atom.level_summary.split("+"))
+        if len(buf_texts) == 1:
+            buf_fallback = atom.fallback_used
 
     def _flush() -> None:
         if not buf_texts:
@@ -345,30 +397,23 @@ def _pack_atoms_greedily(
         buf_texts.clear()
         buf_kinds.clear()
 
-    for text, n_tok, summary, fb in atoms:
+    for atom in atoms:
         if not buf_texts:
-            buf_texts.append(text)
-            buf_kinds.extend(summary.split("+"))
-            buf_fallback = fb
+            _append(atom)
             continue
 
         # Keep fallback window chunks separate to avoid mixing overlap seams into structural chunks.
-        if fb or buf_fallback:
+        if atom.fallback_used or buf_fallback:
             _flush()
-            buf_texts.append(text)
-            buf_kinds.extend(summary.split("+"))
-            buf_fallback = fb
+            _append(atom)
             continue
 
-        candidate = " ".join([*buf_texts, text])
+        candidate = " ".join([*buf_texts, atom.text])
         if _count_tokens(candidate, tokenizer) <= content_budget:
-            buf_texts.append(text)
-            buf_kinds.extend(summary.split("+"))
+            _append(atom)
         else:
             _flush()
-            buf_texts.append(text)
-            buf_kinds.extend(summary.split("+"))
-            buf_fallback = fb
+            _append(atom)
 
     _flush()
     return chunks
@@ -404,8 +449,14 @@ def chunk_document(
             label_summary="fixed_window",
         )
         chunks = [
-            Chunk(text=t, n_tokens=nt, chunk_index=i, level_summary=lbl, fallback_used=True)
-            for i, (t, nt, lbl, _) in enumerate(atoms)
+            Chunk(
+                text=atom.text,
+                n_tokens=atom.n_tokens,
+                chunk_index=i,
+                level_summary=atom.level_summary,
+                fallback_used=True,
+            )
+            for i, atom in enumerate(atoms)
         ]
         return chunks, True
 
@@ -429,7 +480,7 @@ def chunk_document(
         )
 
     top_groups = _group_units_by_max_level(units, max_level=1)
-    atoms: list[tuple[str, int, str, bool]] = []
+    atoms: list[_ChunkAtom] = []
     for group in top_groups:
         atoms.extend(
             _expand_group_to_fitting_atoms(

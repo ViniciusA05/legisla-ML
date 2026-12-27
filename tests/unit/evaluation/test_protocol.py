@@ -920,6 +920,29 @@ def test_tc30_tc32_cli_parsing_and_register_model_fail_fast(
             eval_cli.main(["--chunking", mode, "--register-model"])
     assert called is False
 
+    # Programmatic defense-in-depth guard inside run_evaluation_protocol (I10)
+    df, tr, va, ho = _make_feat006_df(n_per_split=4)
+    runner_called = False
+
+    def _runner_boom(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        nonlocal runner_called
+        runner_called = True
+        raise AssertionError("bert_runner must not be called when register_model guard trips")
+
+    with pytest.raises(ValueError, match="register_model=True"):
+        run_evaluation_protocol(
+            df=df,
+            train_idx=tr,
+            val_idx=va,
+            holdout_idx=ho,
+            target="teve_veto",
+            register_model=True,
+            model_key="legislabert_hier_topk3",
+            log_to_mlflow=False,
+            bert_runner=_runner_boom,
+        )
+    assert runner_called is False
+
 
 def test_tc31_end_to_end_frozen_tau_star_invariant_to_holdout(tmp_path: Path) -> None:
     from types import SimpleNamespace
