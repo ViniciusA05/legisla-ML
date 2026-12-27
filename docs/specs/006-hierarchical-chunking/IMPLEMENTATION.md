@@ -4,7 +4,7 @@
 | :--- | :--- |
 | **Feature** | Hierarchical (`Artigo > Parágrafo > Inciso > Alínea`) chunking, chunk-level scoring, and document-level aggregation for `LegislaBERT` |
 | **Identifier** | `FEAT-006` |
-| **Status** | Phase 1 — Pending Tech Lead approval (zero `src/` or `tests/` files exist) |
+| **Status** | Phase 2 — Verified ([ADR-0005](../../adr/0005-keep-head-tail-champion-and-adaptive-compute.md)) |
 | **Designed Against** | `SPEC.md` (`FR01`–`FR11`, `I1`–`I10`, `D1`–`D10`) and `TESTS.md` (`TC01`–`TC34`, `QG1`–`QG8`) |
 
 ---
@@ -50,22 +50,32 @@ No `torch`, `mlflow`, `pandas`, or `transformers` imports. The tokenizer is duck
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 ChunkingStrategy = Literal["structural", "fixed_window"]
 StructuralLevel = Literal[0, 1, 2, 3, 4]
-UnitKind = Literal["preamble", "artigo", "paragrafo", "inciso", "alinea", "trailer", "fallback"]
+UnitKind = Literal["ementa", "artigo", "paragrafo", "inciso", "alinea", "trailer", "fallback"]
 
 
 @dataclass(frozen=True)
 class StructuralUnit:
     """Lossless structural span emitted by the inline LC 95/1998 segmenter."""
 
-    level: StructuralLevel  # 0=preamble/trailer/fallback, 1=artigo, 2=paragrafo, 3=inciso, 4=alinea
+    level: StructuralLevel  # 0=ementa/trailer/fallback, 1=artigo, 2=paragrafo, 3=inciso, 4=alinea
     kind: UnitKind
     label: str              # e.g., "Art. 1º", "§ 2º", "Parágrafo único", "I -", "a)", ""
     text: str               # exact whitespace-normalized substring; never empty
+
+
+@dataclass(frozen=True)
+class _ChunkAtom:
+    """Internal packable span before merging into final Chunk objects."""
+
+    text: str
+    n_tokens: int
+    level_summary: str
+    fallback_used: bool
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,7 @@ class ChunkCorpus:
     doc_dropped_counts: list[int]   # dropped chunks per document (0 when uncapped)
     doc_coverage_ratios: list[float]  # retained / total chunks per document (1.0 when uncapped)
     fallback_doc_flags: list[bool]  # True if any chunk of doc d used fallback or fixed_window
+    chunk_token_counts: list[int]   # token count per retained chunk (keeps summarize_chunking tokenizer-free)
 ```
 
 #### Inline LC 95/1998 Regex Grammar (Case-Sensitive, Whitespace-Collapsed Input)
@@ -186,7 +197,7 @@ Exact schema returned by `summarize_chunking(corpus)`:
   "mean_coverage_ratio": 1.0
 }
 ```
-*(Note: `ChunkCorpus` stores per-chunk token counts internally or via a `token_counts: list[int]` field so `summarize_chunking` stays tokenizer-free; exact private/public field reconciled cleanly in `T02`/`T04`.)*
+*(Sliding-window fallback caps carried overlap to `min(window_overlap, content_budget - word_tokens[end])`, or `0` when `word_tokens[end] > content_budget`, guaranteeing forward progress and preventing duplicate shrinking suffix chunks.)*
 
 ---
 
@@ -198,7 +209,7 @@ Module-level imports: stdlib (`math`, `dataclasses`, `pathlib`, `collections.abc
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -214,15 +225,15 @@ VALID_AGGREGATIONS: tuple[AggregationMethod, ...] = ("max", "mean", "topk", "lse
 class HierarchicalConfig:
     """Configuration for two-stage chunk scoring and parameter-free aggregation."""
 
-    chunk_config: ChunkConfig = ChunkConfig()
+    chunk_config: ChunkConfig = field(default_factory=ChunkConfig)
     aggregation: AggregationMethod = "topk"
     topk: int = 3
     lse_temperature: float = 1.0
     ablate_aggregators_on_val: bool = True
 
 
-def probs_to_margins(probs: np.ndarray, eps: float = 1e-6) -> np.ndarray:
-    """Clip positive probabilities to [eps, 1 - eps] and return logit margins log(p / (1 - p))."""
+def scores_to_margins(scores: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+    """Clip positive-class scores (score_positive) to [eps, 1 - eps] and return logit margins log(s / (1 - s))."""
 
 def aggregate_document_margins(
     margins: np.ndarray,
@@ -234,11 +245,11 @@ def aggregate_document_margins(
     """Aggregate 1D chunk margins into a scalar document margin (parameter-free, I5).
 
     Raises ValueError on empty margins, unknown method, topk <= 0, or lse_temperature <= 0.
-    Uses max-shifted log-sum-exp for 'lse': tau * (m_max + log(mean(exp((margins - m_max) / tau)))).
+    Uses max-shifted log-sum-exp for 'lse': m_max + tau * log(mean(exp((margins - m_max) / tau))).
     """
 
 def aggregate_chunk_scores(
-    chunk_probs: np.ndarray,
+    chunk_scores: np.ndarray,
     doc_index: Sequence[int],
     n_docs: int,
     method: AggregationMethod = "topk",
@@ -246,14 +257,14 @@ def aggregate_chunk_scores(
     topk: int = 3,
     lse_temperature: float = 1.0,
 ) -> np.ndarray:
-    """Group chunk positive scores by doc_index and return sigmoid(S_doc) of shape (n_docs,) (ADR-0002).
+    """Group chunk positive-class scores by doc_index and return sigmoid(S_doc) of shape (n_docs,) (ADR-0002).
 
     Preserves exact document order 0..n_docs-1. Raises ValueError on mismatched lengths, out-of-range
     indices, or any document index with zero chunks.
     """
 
 def evaluate_aggregators_on_val(
-    val_chunk_probs: np.ndarray,
+    val_chunk_scores: np.ndarray,
     val_doc_index: Sequence[int],
     val_labels: np.ndarray,
     *,
@@ -311,7 +322,7 @@ def make_hierarchical_bert_runner(
 
 ### 2.3. `src/evaluation/protocol.py` (Seam `S5` — Additive Changes Only)
 
-1. Add optional parameter `model_key: str = "legislabert"` to `run_evaluation_protocol(...)`. Store the BERT entry under `models_report[model_key]` (and `holdout_scores_by_model[model_key]`, `tau_by_model[model_key]`). Default `"legislabert"` keeps `FEAT-005` report keys unchanged (`TC28`).
+1. Add optional parameter `model_key: str = "legislabert"` to `run_evaluation_protocol(...)`. Fail fast with `ValueError` at entry if `register_model and model_key != "legislabert"` (defense-in-depth `I10` guard). Store the BERT entry under `models_report[model_key]` (and `holdout_scores_by_model[model_key]`, `tau_by_model[model_key]`). Default `"legislabert"` keeps `FEAT-005` report keys unchanged (`TC28`).
 2. Pass through optional keys `"chunking_summary"` and `"val_aggregator_ablation"` from `bert_out` into `report["models"][model_key]` when present (`TC27`).
 3. Persist a `"predictions"` block in `evaluation_report.json`:
    ```python
@@ -391,4 +402,4 @@ Loads the exact `FEAT-005` temporal split via `src.splits`, builds `ChunkCorpus`
 1. **Zero modification to existing model/serving stack**: `LegislaBERTDataset`, `LegislaBERTClassifier`, `head_tail_encode`, `run_fine_tuning`, `predict_texts`, `src/serving/*`, and `scripts/verify_parity.py` remain untouched (`I8`).
 2. **Worktree-local MLflow tracking**: Every `FEAT-006` GPU run specifies its own `MLFLOW_TRACKING_URI` / `--tracking-uri` (e.g., `sqlite:///reports/feat-006/mlflow.db`) so parallel worktrees never contend on the main clone's `mlflow.db`.
 3. **No Registry writes**: `legislabert-veto` and `@champion` remain pinned to `FEAT-005` unless a future serving feature adds chunked inference and updates `ADR-0001`/`ADR-0003`.
-4. **Minimal doc footprint**: After `T10` completes, record measured numbers strictly in `TESTS.md` and reconcile any minor signature adjustments in this file before opening the PR.
+4. **Minimal doc footprint & v3 compute optimizations**: Measured numbers are recorded in `TESTS.md`, and policy outcomes are captured in [ADR-0005](../../adr/0005-keep-head-tail-champion-and-adaptive-compute.md). Hardware-adaptive training optimizations (dynamic batch padding, pre-tokenization, and auto-scaled physical batch / `DataLoader` workers per `docs/agents/ml-engineering.md`) are deferred to new v3 training modules so `src/train_legislabl_bert.py` remains untouched (`I8`).

@@ -7,7 +7,7 @@
 | **Phase** | Post-`FEAT-005` (`ADR-0004`) Long-Context Hypothesis Test |
 | **Timebox** | `~1.5 weeks` (CPU TDD first; GPU benchmark strictly after CPU census gate) |
 | **Owner** | Tech Lead |
-| **Status** | Phase 1 — Pending Tech Lead approval |
+| **Status** | Phase 2 — Verified (`T00`–`T11` complete) |
 
 ---
 
@@ -48,7 +48,7 @@ flowchart TD
 | **T00** | Rebase `feat/006-hierarchical-chunking` onto `origin/develop` (post Track A `ci/quality-gates` merge: `.scratch/` ignore, `Makefile`, `ruff format`, `check_invariants.py`); generate local tickets in `.scratch/006-hierarchical-chunking/issues/` | Hard Gate + Track A merge | Setup | `[CPU / Git]` | Clean rebase; `make check` green on base; 12 local ticket files created |
 | **T01** | Seam `S1a` — LC 95/1998 inline structural segmenter (`src/chunking.py`: `StructuralUnit`, `segment_legislative_text`) | `T00` | `Red -> Green -> Optimize` | `[CPU]` | `TC01`–`TC06` pass; `ruff` clean |
 | **T02** | Seam `S1b` — Budgeted greedy packer, recursive child expansion, word/char sliding-window fallback, `fixed_window` control mode (`ChunkConfig`, `Chunk`, `chunk_document`, `summarize_chunking`) | `T01` | `Red -> Green -> Optimize` | `[CPU]` | `TC07`–`TC13` pass; `I2`–`I5` verified |
-| **T03** | Seam `S2` — Parameter-free logit-margin aggregators (`src/hierarchical.py`: `probs_to_margins`, `aggregate_document_margins`, `aggregate_chunk_scores`, `evaluate_aggregators_on_val`). *Parallelizable with `T01`–`T02`.* | `T00` | `Red -> Green -> Optimize` | `[CPU]` | `TC14`–`TC19` pass; numerical stability verified |
+| **T03** | Seam `S2` — Parameter-free logit-margin aggregators (`src/hierarchical.py`: `scores_to_margins`, `aggregate_document_margins`, `aggregate_chunk_scores`, `evaluate_aggregators_on_val`). *Parallelizable with `T01`–`T02`.* | `T00` | `Red -> Green -> Optimize` | `[CPU]` | `TC14`–`TC19` pass; numerical stability verified |
 | **T04** | Seam `S3` — Split-safe `ChunkCorpus`, deterministic Head/Tail-preserving training cap, provenance regrouping (`src/chunking.py`: `ChunkCorpus`, `cap_document_chunks`, `build_chunk_corpus`) | `T02` | `Red -> Green -> Optimize` | `[CPU]` | `TC20`–`TC23` pass; `I1`, `I4` verified |
 | **T05** | Seam `S4` — Hierarchical runner factory (`src/hierarchical.py`: `HierarchicalConfig`, `make_hierarchical_bert_runner`) plugging into `run_evaluation_protocol`'s `bert_runner` seam, hard-failing on truncated chunks (`I2`), val-only ablation (`I6`) | `T03`, `T04` | `Red -> Green -> Optimize` | `[CPU]` | `TC24`–`TC26` pass |
 | **T06** | Seam `S5` — Additive `src/evaluation/protocol.py` extensions (`model_key`, score/label persistence, `compare_variant_reports`), `scripts/run_evaluation.py` CLI flags & `--register-model` fail-fast guard (`FR10`, `FR11`), import-isolation & parity non-regression tests | `T05` | `Red -> Green -> Optimize` | `[CPU]` | `TC27`–`TC34` pass; existing `FEAT-005` tests unmodified and passing |
@@ -92,15 +92,15 @@ flowchart TD
 
 ## 4. Phase 2 Milestone Checklist
 
-- [ ] `T00` — Rebase onto `origin/develop` (post Track A merge) & create local tickets in `.scratch/006-hierarchical-chunking/issues/`
-- [ ] `T01` — `S1a`: LC 95/1998 inline structural segmenter (`TC01`–`TC06`)
-- [ ] `T02` — `S1b`: Budgeted packer, fallback & `fixed_window` (`TC07`–`TC13`)
-- [ ] `T03` — `S2`: Parameter-free logit-margin aggregators (`TC14`–`TC19`)
-- [ ] `T04` — `S3`: Split-safe `ChunkCorpus` & training cap (`TC20`–`TC23`)
-- [ ] `T05` — `S4`: Hierarchical runner factory (`TC24`–`TC26`)
-- [ ] `T06` — `S5`: Protocol extensions, CLI, `--register-model` guard & isolation (`TC27`–`TC34`)
-- [ ] `T07` — `scripts/chunk_census.py` CLI (`FR09`)
-- [ ] `T08` — Pre-GPU gate (`make check` + `verify_parity.py` regression)
-- [ ] `T09` — Mandatory CPU chunk census on real corpus (`QG3`)
-- [ ] `T10` — Sequential GPU benchmark (`Head-Tail`, primary, control; `QG6`–`QG7`)
-- [ ] `T11` — Closure, evidence update, `QG8` audit, PR to `develop`, `vault-sync`
+- [x] `T00` — Rebase onto `origin/develop` (post Track A merge) & create local tickets in `.scratch/006-hierarchical-chunking/issues/`
+- [x] `T01` — `S1a`: LC 95/1998 inline structural segmenter (`TC01`–`TC06`)
+- [x] `T02` — `S1b`: Budgeted packer, fallback & `fixed_window` (`TC07`–`TC13`)
+- [x] `T03` — `S2`: Parameter-free logit-margin aggregators (`TC14`–`TC19`)
+- [x] `T04` — `S3`: Split-safe `ChunkCorpus` & training cap (`TC20`–`TC23`)
+- [x] `T05` — `S4`: Hierarchical runner factory (`TC24`–`TC26`)
+- [x] `T06` — `S5`: Protocol extensions, CLI, `--register-model` guard & isolation (`TC27`–`TC34`)
+- [x] `T07` — `scripts/chunk_census.py` CLI (`FR09`)
+- [x] `T08` — Pre-GPU gate (`make check` + `verify_parity.py` regression)
+- [x] `T09` — Mandatory CPU chunk census on real corpus (`QG3`)
+- [x] `T10` — Sequential GPU benchmark (`Head-Tail`, primary, control; `QG6`–`QG7`)
+- [x] `T11` — Closure, evidence update, `QG8` audit, PR to `develop`, `vault-sync` *(docs/ADR/checks complete; PR & post-merge `vault-sync` ready for human execution)*

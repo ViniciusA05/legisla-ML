@@ -5,7 +5,7 @@
 | **Feature** | Hierarchical (`Artigo > Parágrafo > Inciso > Alínea`) chunking, chunk-level scoring, and document-level aggregation for `LegislaBERT` |
 | **Identifier** | `FEAT-006` |
 | **Role** | ML Engineer / Tech Lead |
-| **Status** | Phase 1 — Pending Tech Lead approval (zero `src/` or `tests/` files exist) |
+| **Status** | Phase 2 — Verified ([ADR-0005](../../adr/0005-keep-head-tail-champion-and-adaptive-compute.md)) |
 | **Branch** | `feat/006-hierarchical-chunking` ➔ `develop` (already contains `FEAT-005`) |
 | **Depends on** | `FEAT-005` (`src/splits.py`, `src/evaluation/*`, `scripts/run_evaluation.py`), `FEAT-001` (`src/train_legislabl_bert.py`), `FEAT-003` (`src/legislabert.py`, serving), `ADR-0001`–`ADR-0004` |
 | **Does NOT touch** | `src/legislabert.py`, `src/serving/*`, `scripts/verify_parity.py`, `models/slim_teve_veto.pt`, the `legislabert-veto` `@champion` alias |
@@ -53,7 +53,7 @@ The error analysis located the structural cause rather than a tuning problem:
 
 ### 2.1. Functional Requirements (FR)
 
-- **FR01 (Structure-aware segmentation — `src/chunking.py`)**: Segment whitespace-collapsed Portuguese legislative text into an ordered list of `StructuralUnit`s using a deterministic, tokenizer-free grammar over the LC 95/1998 levels `artigo (1) > parágrafo (2) > inciso (3) > alínea (4)`, plus a `preamble` unit (text before the first `Art.`) and a `trailer` unit (text after the last operative article that matches a closing-block marker such as `Sala das Sessões`/`ANEXO`, if any). Segmentation is lossless: concatenating unit texts in order reproduces the whitespace-normalized document.
+- **FR01 (Structure-aware segmentation — `src/chunking.py`)**: Segment whitespace-collapsed Portuguese legislative text into an ordered list of `StructuralUnit`s using a deterministic, tokenizer-free grammar over the LC 95/1998 levels `artigo (1) > parágrafo (2) > inciso (3) > alínea (4)`, plus an `ementa` unit (preliminary block before the first `Art.`: epigraph, Ementa, and any leading PDF header) and a `trailer` unit (text after the last operative article that matches a closing-block marker such as `Sala das Sessões`/`ANEXO`, if any). Segmentation is lossless: concatenating unit texts in order reproduces the whitespace-normalized document.
 - **FR02 (Budgeted chunk packing)**: Pack units into `Chunk`s with `n_tokens <= content_budget` (`510 = MAX_LENGTH - 2`), measured with the production tokenizer via `tokenizer.encode(text, add_special_tokens=False)`. Policy (`structural` strategy, `D3`):
   1. Greedily pack **consecutive** top-level units into a chunk while the budget allows; never split a unit that fits in an empty chunk.
   2. A unit above the budget is expanded into its children (`artigo → parágrafo → inciso → alínea`), recursively, and the children are packed by rule 1.
@@ -67,7 +67,7 @@ The error analysis located the structural cause rather than a tuning problem:
 - **FR08 (Protocol reuse — additive changes only)**: Plug the hierarchical arm into `run_evaluation_protocol` through its existing `bert_runner` seam. Additive extensions: a `model_key` argument (default `"legislabert"`, so existing reports are unchanged), persistence of per-model `val`/`holdout` scores and labels in `evaluation_report.json`, and `compare_variant_reports(...)` (paired bootstrap $\Delta$ Macro-F1 + McNemar between two BERT arms).
 - **FR09 (Chunk census, CPU only)**: `summarize_chunking` + `scripts/chunk_census.py` report, per split, the distribution of chunks per document, tokens per chunk, coverage, and fallback usage, so `D5` caps are confirmed with data **before** any GPU run.
 - **FR10 (CLI)**: `scripts/run_evaluation.py` gains `--chunking {head_tail,structural,fixed_window}` (default `head_tail` ⇒ byte-identical `FEAT-005` behaviour), `--aggregation`, `--topk`, `--lse-temperature`, `--chunk-overlap`, `--max-chunks-train`, `--max-chunks-infer`.
-- **FR11 (Registry guard, `D6`)**: `--register-model` combined with a hierarchical arm fails fast (before training) with an explicit error; the `legislabert-veto` registry and `@champion` are never modified by `FEAT-006`.
+- **FR11 (Registry guard, `D6`)**: `--register-model` combined with a hierarchical arm fails fast (before training) with an explicit error; `run_evaluation_protocol` also enforces this guard programmatically (`register_model=True` rejected for any `model_key != "legislabert"`). The `legislabert-veto` registry and `@champion` are never modified by `FEAT-006`.
 
 ### 2.2. Non-Functional & Resource Constraints (NFR)
 
@@ -90,7 +90,7 @@ The error analysis located the structural cause rather than a tuning problem:
 
 Let a document be a token sequence $x = (x_1, \dots, x_n)$ obtained by tokenizing whitespace-delimited words. Because the BERT basic tokenizer splits on whitespace first, token counts are **additive over whitespace-delimited units**: $|\text{tok}(u \,\|\, v)| = |\text{tok}(u)| + |\text{tok}(v)|$. This lets the chunker measure each unit independently (no character offsets needed) and is verified at run time by the `truncated == False` check (`I2`).
 
-The segmenter produces an ordered partition $x = u_1 \| u_2 \| \dots \| u_M$ with levels $\ell(u_i) \in \{0, 1, 2, 3, 4\}$ (`preamble/trailer`, `artigo`, `parágrafo`, `inciso`, `alínea`). With budget $B = 510$, packing yields chunks $c_1, \dots, c_K$ with
+The segmenter produces an ordered partition $x = u_1 \| u_2 \| \dots \| u_M$ with levels $\ell(u_i) \in \{0, 1, 2, 3, 4\}$ (`ementa/trailer`, `artigo`, `parágrafo`, `inciso`, `alínea`). With budget $B = 510$, packing yields chunks $c_1, \dots, c_K$ with
 
 $$
 |c_k| \le B, \qquad \bigcup_k c_k = x \ \ (\text{up to the capped chunks}), \qquad K = K(x) \ge 1.
@@ -100,13 +100,13 @@ For $n \le B$ the document is a single chunk equal to the full text, so the mode
 
 ### 3.2. Chunk-Level Logits
 
-Let $f_\theta$ be the unchanged `LegislaBERTClassifier`: $\mathbf{h}_k = \text{BERT}_\theta(c_k)_{[\text{CLS}]} \in \mathbb{R}^{768}$, logits $\mathbf{z}_k = \mathbf{W}\,\text{Dropout}(\mathbf{h}_k) + \mathbf{b} \in \mathbb{R}^2$. Define the **chunk logit margin** and probability
+Let $f_\theta$ be the unchanged `LegislaBERTClassifier`: $\mathbf{h}_k = \text{BERT}_\theta(c_k)_{[\text{CLS}]} \in \mathbb{R}^{768}$, logits $\mathbf{z}_k = \mathbf{W}\,\text{Dropout}(\mathbf{h}_k) + \mathbf{b} \in \mathbb{R}^2$. Define the **chunk logit margin** and uncalibrated positive-class score (`score_positive`, `ADR-0002`)
 
 $$
 s_k = z_{k,1} - z_{k,0} = \log\frac{p_k}{1 - p_k}, \qquad p_k = \operatorname{softmax}(\mathbf{z}_k)_1 = \sigma(s_k).
 $$
 
-At scoring time `predict_positive_scores` returns $p_k$ (float32 softmax); the margin is recovered as $s_k = \operatorname{logit}(\operatorname{clip}(p_k, \epsilon, 1-\epsilon))$, $\epsilon = 10^{-6}$ (clipping bounds $|s_k| \le \log\frac{1-\epsilon}{\epsilon} \approx 13.8$).
+At scoring time `predict_positive_scores` returns $p_k$ (float32 softmax ranking score, not a calibrated probability); the margin is recovered via `scores_to_margins` as $s_k = \operatorname{logit}(\operatorname{clip}(p_k, \epsilon, 1-\epsilon))$, $\epsilon = 10^{-6}$ (clipping bounds $|s_k| \le \log\frac{1-\epsilon}{\epsilon} \approx 13.8$).
 
 ### 3.3. Training Objective (Stage 1, `D1`)
 
@@ -169,7 +169,7 @@ What **does** grow is wall-clock: one epoch costs approximately $\big(N^{\text{t
 | **I7** | **Pairing preserved.** Document scores keep the order of `df.iloc[idx]`; splits, $\tau^*$ procedure, and bootstrap seed equal `FEAT-005`, so paired Δ vs `Dummy`/`TF-IDF + LR`/`Random Forest` remain valid. | `TC24`, `TC28`, `TC29` |
 | **I8** | **Parity non-regression.** `src/legislabert.py`, `src/serving/*`, `scripts/verify_parity.py`, and `models/slim_teve_veto.pt` are not modified; `verify_parity.py` still reports `Macro-F1 = 0.733990` with `Δ = 0.0` ([ADR-0003](../../adr/0003-manual-checkpoint-parity-gate.md)). | `TC34`, `QG5` |
 | **I9** | **Memory ceiling.** `peak_cuda_vram_mb < 3800` on every GPU run. | `QG7` |
-| **I10** | **Registry isolation.** `FEAT-006` never creates a model version or alias in `legislabert-veto`. | `TC30` |
+| **I10** | **Registry isolation.** `FEAT-006` never creates a model version or alias in `legislabert-veto` (guarded both in `scripts/run_evaluation.py` and programmatically inside `run_evaluation_protocol`). | `TC30` |
 
 ---
 
@@ -205,7 +205,7 @@ Each decision lists the **recommended option first**, what it leaves out, and it
 
 | ID | Risk | Mitigation |
 | :--- | :--- | :--- |
-| R1 | Inherited chunk labels are noisy, so chunk probabilities may be poorly separated | `topk` aggregation; report chunk-score distribution; pre-declared negative outcome (`D8`) |
+| R1 | Inherited chunk labels are noisy, so chunk positive-class scores may be poorly separated | `topk` aggregation; report chunk-score distribution; pre-declared negative outcome (`D8`) |
 | R2 | PDF noise (headers, `Parecer`, `ANEXO`) and quoted `Art.` break the grammar | Lossless fallback, `TC04`/`TC06`, census of fallback usage (`T09`) |
 | R3 | Epoch time scales with $K$ | Census-first (`T09`), `max_chunks_train` cap, early stopping |
 | R4 | `n=64`, `10` positives: wide CIs, GPU non-determinism makes the head-tail rerun differ slightly from the `FEAT-005` numbers | Rerun head-tail in the same session and compare via persisted scores; report both |

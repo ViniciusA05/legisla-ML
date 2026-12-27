@@ -6,7 +6,7 @@
 | **Identifier** | `FEAT-006` |
 | **Timebox** | `~1.5 weeks` |
 | **Branch** | `feat/006-hierarchical-chunking` ➔ `develop` |
-| **Current SDD Stage** | **Phase 1 — Pending Tech Lead approval** *(zero `src/` or `tests/` files exist)* |
+| **Current SDD Stage** | **Phase 2 — Verified (`T00`–`T11` complete; ready for PR to `develop`)** |
 
 ---
 
@@ -15,12 +15,12 @@
 | Phase | Artifacts / Activity | Status |
 | :--- | :--- | :---: |
 | **Phase 1 — Prescriptive Package** | `SPEC.md` → `PLAN.md` → `TESTS.md` → `IMPLEMENTATION.md` → `QUICKSTART.md` | **Done (5/5)** |
-| **Hard Gate** | Tech Lead approval of `D1`–`D10`, `TESTS.md` (`TC01`–`TC34`), and `IMPLEMENTATION.md` | **Pending** |
-| **T00** | Rebase onto `origin/develop` (post Track A `ci/quality-gates` merge) & generate local tickets in `.scratch/006-hierarchical-chunking/issues/` | Pending |
-| **T01–T08 (CPU TDD)** | `Red -> Green -> Optimize` (`TC01`–`TC34`), `scripts/chunk_census.py`, `make check`, `verify_parity.py` | Pending |
-| **T09 (CPU Census Gate)** | Real-corpus census (`data/processed/mp_plv_clean.csv` + `.local/tokenizer`) confirming cap & `0` truncations | Pending |
-| **T10 (GPU Benchmark)** | Human-triggered sequential runs: Head-Tail ref, `structural + topk3`, `fixed_window + topk3` (`< 3800 MB` VRAM) | Pending |
-| **T11 (Closure)** | Evidence populated in `TESTS.md`, docs reconciled, `QG8` audit, PR to `develop`, `vault-sync` | Pending |
+| **Hard Gate** | Tech Lead approval of `D1`–`D10`, `TESTS.md` (`TC01`–`TC34`), and `IMPLEMENTATION.md` | **Approved** |
+| **T00** | Rebase onto `origin/develop` (post Track A `ci/quality-gates` merge) & generate local tickets in `.scratch/006-hierarchical-chunking/issues/` | **Done** |
+| **T01–T08 (CPU TDD)** | `Red -> Green -> Optimize` (`TC01`–`TC34`), `scripts/chunk_census.py`, `make check` (`159 passed`, `93.40%`), `verify_parity.py` (`0.733990`, `Δ = 0.0`) | **Done** |
+| **T09 (CPU Census Gate)** | Real-corpus census (`data/processed/mp_plv_clean.csv` + `.local/tokenizer`): `0` truncations across `4015` `structural` / `3728` `fixed_window` chunks | **Done (`QG3`)** |
+| **T10 (GPU Benchmark)** | Sequential runs (`head_tail`, `structural + topk3`, `fixed_window + topk3`): `max 2757.08 MB < 3800 MB`, honest `D8` verdict recorded | **Done (`QG6`–`QG7`)** |
+| **T11 (Closure)** | Final doc reconciliation, `ADR-0005`, hardware-adaptive `ml-engineering.md`, `QG8` audit (PR & post-merge `vault-sync` ready) | **Done (`QG8`)** |
 
 ### Sibling Specification Documents (Read in Order)
 
