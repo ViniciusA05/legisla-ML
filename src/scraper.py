@@ -74,59 +74,66 @@ class LegislacaoScraper:
                 laws = self.fetch_laws_by_year(year, sigla)
                 if not laws:
                     continue
-                
+
                 count = 0
                 for law in laws:
                     if count >= limit_per_year:
                         break
-                    
+
                     if law.get("tipo") not in ["LEI-n", "LCP"]:
                         continue
-                    
+
                     law_id = law.get("id")
                     if not law_id or law_id in seen_ids:
                         continue
-                    
+
                     metadata = self.fetch_law_metadata(law_id)
                     if not metadata:
                         continue
-                    
+
                     sigen_url = self.scrape_sigen_url(law_id)
                     if not sigen_url:
                         continue
-                    
+
                     text = self.fetch_sigen_text(sigen_url)
                     if not text:
                         continue
-                    
+
                     meta_filename = f"{law_id}_meta.json"
                     text_filename = f"{law_id}_text.txt"
-                    
-                    with open(os.path.join(self.raw_path, meta_filename), "w", encoding="utf-8") as f:
+
+                    with open(
+                        os.path.join(self.raw_path, meta_filename), "w", encoding="utf-8"
+                    ) as f:
                         json.dump(metadata, f, ensure_ascii=False, indent=4)
-                        
-                    with open(os.path.join(self.raw_path, text_filename), "w", encoding="utf-8") as f:
+
+                    with open(
+                        os.path.join(self.raw_path, text_filename), "w", encoding="utf-8"
+                    ) as f:
                         f.write(text)
-                        
+
                     seen_ids.add(law_id)
-                    records.append({
-                        "id": law_id,
-                        "tipo": law.get("tipo"),
-                        "numero": law.get("numero"),
-                        "ano": year,
-                        "data": law.get("dataassinatura"),
-                        "ementa": law.get("ementa", ""),
-                        "meta_file": meta_filename,
-                        "text_file": text_filename
-                    })
+                    records.append(
+                        {
+                            "id": law_id,
+                            "tipo": law.get("tipo"),
+                            "numero": law.get("numero"),
+                            "ano": year,
+                            "data": law.get("dataassinatura"),
+                            "ementa": law.get("ementa", ""),
+                            "meta_file": meta_filename,
+                            "text_file": text_filename,
+                        }
+                    )
                     count += 1
                     time.sleep(1)
-                    
+
         if records:
             df = pd.DataFrame(records).drop_duplicates(subset=["id"])
             df.to_csv(self.index_file, index=False, encoding="utf-8")
             return len(df)
         return 0
+
 
 if __name__ == "__main__":
     scraper = LegislacaoScraper()

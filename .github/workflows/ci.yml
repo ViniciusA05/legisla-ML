@@ -25,7 +25,25 @@ jobs:
           cache-dependency-glob: "pyproject.toml"
 
       - name: Run Ruff Linter
-        run: uvx ruff check --config pyproject.toml src/ tests/ scripts/
+        run: make lint
+
+      - name: Check formatting
+        run: make format-check
+
+  invariants:
+    name: Repository Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check local paths and SDD artifacts
+        run: make invariants
 
   unit-tests:
     name: Unit Tests & Coverage (>=85%)
@@ -55,10 +73,8 @@ jobs:
 
       - name: Run Pytest with Coverage Gate
         run: |
-          PYTHONPATH=. .venv/bin/pytest tests/unit/ \
-            --cov=src \
-            --cov-fail-under=85 \
-            --cov-report=term-missing | tee pytest-coverage.txt
+          set -o pipefail
+          make test | tee pytest-coverage.txt
 
       - name: Publish Coverage Summary
         if: always()

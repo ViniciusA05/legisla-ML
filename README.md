@@ -1,10 +1,8 @@
 # LegislaML
 
-Predictive quality modeling, semantic risk scoring, and containerized inference for Brazilian federal legislation (`LEI` and `LCP` Statutes enacted from 2020 to 2026).
+Predictive quality modeling, pre-sanction veto risk evaluation, LC 95/1998 hierarchical chunking, and offline containerized inference for Brazilian federal legislation.
 
-LegislaML combines classical NLP baselines with a fine-tuned **BERTimbau** classifier (`LegislaBERT`) to predict two post-enactment risk targets extracted from Federal Senate `Vide` records:
-- **Veto Risk (`teve_veto`)**: whether a Statute received a partial or total presidential veto message.
-- **Normative Instability (`instavel`)**: whether a Statute required subsequent statutory amendments or revocations due to drafting ambiguity or conflict.
+The canonical **pre-sanction corpus** (`FEAT-005`) covers **410 converted Provisional Measures** (`MP -> PLV/RDF`, `2015–2026`, `155` presidential vetoes, `0` duplicates, `0` API errors), replacing the legacy enacted-statute dataset (`180` unique `LEI`/`LCP` statutes from `2020–2026`) after auditing post-sanction target leakage (`M-09`).
 
 ---
 
@@ -12,55 +10,86 @@ LegislaML combines classical NLP baselines with a fine-tuned **BERTimbau** class
 
 ```text
 legisla-ML/
-├── .github/workflows/ci.yml   # Ruff lint, CPU pytest (>=85% cov), Docker build & smoke test
+├── .github/workflows/ci.yml   # 4 parallel jobs: lint-and-format, invariants, unit-tests, docker-build
+├── Makefile                   # Single entry point (`make check`) mirroring CI quality gates
 ├── docs/
-│   ├── adr/                   # Architecture Decision Records (0001–0003)
+│   ├── adr/                   # Architecture Decision Records (0001–0005)
 │   ├── agents/                # SDD, ML engineering, domain, and Git/PR playbooks
-│   └── specs/                 # SDD feature specs (001-bert-fine-tuning .. 003-model-serving)
+│   └── specs/                 # 5-artifact SDD specs (001–003, 005–006)
+├── data/processed/
+│   ├── mp_plv_clean.csv       # Canonical pre-sanction MP -> PLV/RDF corpus (410 rows)
+│   ├── mp_plv_features.csv    # Target labels & metadata (`teve_veto`, `signature_date`)
+│   ├── DATASET_CARD.md        # Dataset provenance, splits, and SHA-256 notes
+│   └── SHA256SUMS.txt         # Integrity checksums for processed artifacts
 ├── scripts/
+│   ├── check_invariants.py    # Offline local-path / deny-list / 5-artifact SDD checker
+│   ├── chunk_census.py        # CPU-only LC 95/1998 vs. fixed-window chunking census
+│   ├── run_evaluation.py      # Unbiased temporal holdout protocol & comparison CLI
 │   ├── fetch_tokenizer.py     # Bakes BERTimbau tokenizer + config for offline serving
 │   ├── smoke_container.sh     # Verifies /healthz=200, /readyz=503 (no ckpt), non-root uid
 │   ├── bench_serving.py       # Latency benchmark against a running inference service
-│   └── verify_parity.py       # QG6 validation of Serving Parity on the validation split
+│   └── verify_parity.py       # Serving Parity validation (`ADR-0003` / `QG6`)
 ├── src/
-│   ├── scraper.py             # Federal Senate Open Data API + Sigen statute collector
-│   ├── preprocessing.py       # Text cleaning and spaCy Portuguese normalization
-│   ├── features.py            # Linguistic readability/complexity metrics & target extraction
-│   ├── model.py               # Classical ML baselines (Random Forest, SVM, XGBoost)
+│   ├── mp_ingestion.py        # Cascading MP -> PLV/RDF collector & dual-key veto matcher
+│   ├── pdf_extraction.py      # PyMuPDF selectable-text extractor & post-sanction marker guard
+│   ├── splits.py              # Deduplicated loader, chronological holdout & duplicate audits
+│   ├── chunking.py            # Pure-stdlib LC 95/1998 inline segmenter & budgeted packer
+│   ├── hierarchical.py        # Lazy-imported logit-margin aggregators (`max/mean/topk/lse`)
+│   ├── evaluation/            # Baselines, bootstrap CIs, McNemar, error analysis, MLflow registry
 │   ├── legislabert.py         # Shared pure head_tail_encode, Dataset, and LegislaBERTClassifier
 │   ├── train_legislabl_bert.py# BERTimbau fine-tuning loop (fp16, grad accum, MLflow)
 │   └── serving/               # FastAPI offline CPU microservice + slim checkpoint export CLI
-├── tests/                     # Network-free, GPU-free unit test suite (70 tests, 92.15% cov)
+├── tests/                     # Network-free, GPU-free unit tests (159 passed, 93.40% cov)
 ├── AGENTS.md                  # Repository governance invariants
-├── GLOSSARY.md                # Canonical domain terminology
+├── GLOSSARY.md                # Canonical legislative & ML serving terminology
 ├── Dockerfile                 # Multi-stage CPU-only runtime image (non-root, HF_HUB_OFFLINE=1)
 └── pyproject.toml             # Canonical uv project & dependency groups (default, serving, dev)
 ```
 
 ---
 
-## Benchmarks & Data Leakage Audit (`teve_veto`)
+## Empirical Benchmarks & Data Integrity Audits (`teve_veto`)
 
-Auditing the Federal Senate API responses uncovered duplicate Statute `id` entries across `LEI` and `LCP` queries (360 raw rows representing **180 unique Statutes**: 140 negative, 40 positive). Deduplicating by `id` before `train_test_split` (`144` train / `36` stratified validation, `seed=42`) eliminated train-test leakage and established the clean benchmark below:
+Two data integrity audits reshaped the modeling protocol:
+1. **v1 Duplicate-ID Leakage**: Federal Senate `LEI`/`LCP` queries returned `360` rows representing only `180` unique statutes (`RF` dropped from leaked Macro-F1 `0.9113` to `0.6000` after deduplication).
+2. **`M-09` Post-Sanction Target Leakage (`ADR-0004`)**: `39/40` veto-positive enacted statutes in the legacy dataset contained literal `(VETADO)` stamps. `FEAT-005` replaced that dataset with **pre-sanction `PLV`/`RDF` texts** (`410` unique MPs, `0` `(VETADO)` markers among veto positives) and a strictly chronological **Temporal Holdout** partitioned by `signature_date` (`train 2015–2021: n=267 / 46.8%`, `internal_val 2022–2023: n=79 / 25.3%`, `holdout 2024–2026: n=64 / 15.6%`).
 
-| Model / Scenario | Dataset Integrity | Accuracy | Macro-F1 | Minority Recall (`teve_veto=1`) |
-| :--- | :--- | :---: | :---: | :---: |
-| Random Forest (`v1`) | Leaked (360 rows / duplicate IDs) | `0.9444` | `0.9113` | `0.7500` |
-| **Random Forest (`v1`)** | **Deduplicated (180 unique Statutes)** | `0.7778` | `0.6000` | `0.2500` |
-| **LegislaBERT (`BERTimbau`, `v2`, epoch 4)** | **Deduplicated (180 unique Statutes)** | **`0.8333`** | **`0.7340` (+13.4 pp)** | **`0.5000` (2x)** |
+### Table 1 — Pre-Sanction Temporal Holdout (`FEAT-005`, `n=64`, `10` vetoes, `B=2,000` stratified bootstrap)
 
-### Key Modeling & Serving Decisions
-- **Zero Training-Serving Skew (`src/legislabert.py`)**: Both training and FastAPI serving share `head_tail_encode` ($512$ tokens: `[CLS] + 128 head + 382 tail + [SEP]`), preserving the *Ementa* and closing sanction/enforcement clauses.
-- **Imbalance Mitigation & `score_positive` (`ADR-0002`)**: Training minimizes inverse-frequency weighted `CrossEntropyLoss` ($w_c = \frac{N}{C \cdot N_c}$). Accordingly, the API exposes `score_positive` as a balanced-prior ranking score (`τ = 0.5`), never as a calibrated real-world probability.
+| Model | $\tau^*$ (`val`) | Macro-F1 `[95% CI]` | PR-AUC `[95% CI]` | Recall (`veto=1`) | Bal. Acc. |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `Dummy` | `0.50` | `0.4576` `[0.458, 0.458]` | `0.1563` `[0.156, 0.156]` | `0.00` | `0.5000` |
+| **`TF-IDF + LR`** | `0.58` | **`0.8145`** `[0.695, 0.921]` | `0.6686` `[0.479, 0.949]` | **`0.80`** | **`0.8537`** |
+| `Random Forest` | `0.60` | `0.7085` `[0.561, 0.845]` | `0.5785` `[0.391, 0.849]` | `0.60` | `0.7352` |
+| `LegislaBERT Head-Tail` (Ep 3, `@champion`) | `0.61` | `0.7414` `[0.585, 0.898]` | `0.6229` `[0.435, 0.905]` | `0.50` | `0.7222` |
+
+- **Error analysis finding**: **`100%` of holdout vetoes (`10/10`) and errors (`8/8`)** occurred in Provisional Measures longer than `2,048` tokens (`57/64` documents truncated by the 512-token `Head-Tail` window).
+
+### Table 2 — Hierarchical LC 95/1998 Chunking Benchmark (`FEAT-006`, same-session cloud GPU, `0/4,015` truncations, max VRAM `2,757 MB`)
+
+| Variant | Best Ep | $\tau^*$ (`val`) | Macro-F1 `[95% CI]` | PR-AUC `[95% CI]` | Recall | Precision |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `head_tail` (same-session ref) | `2` | `0.54` | **`0.8061`** `[0.643, 0.935]` | `0.6480` `[0.462, 0.956]` | **`0.60`** | `0.750` |
+| `structural + topk(k=3)` | `1` | `0.60` | `0.7003` `[0.550, 0.857]` | **`0.8850`** `[0.732, 1.000]` | `0.30` | **`1.000`** |
+| `fixed_window + topk(k=3)` | `1` | `0.81` | `0.7857` `[0.615, 0.935]` | `0.8042` `[0.605, 0.983]` | `0.50` | `0.833` |
+
+- **Champion Retention (`ADR-0005`)**: Under the pre-registered criterion (`D8`), there was no statistical evidence of frozen-$\tau^*$ Macro-F1 improvement (`95%` paired bootstrap CIs crossed zero; McNemar `p=1.0`). Therefore, **`Head-Tail` remains `@champion` for serving**, while `src/chunking.py` and the **`+23.7 pp` PR-AUC ranking signal** carry forward to device-level supervision in `v3` (avoiding the Epoch-1 early stopping caused by inherited document-level labels and prior shift from `25.3%` to `15.6%`).
+
+---
+
+## Key Architecture & MLOps Decisions
+
 - **Mounted Slim Checkpoint (`ADR-0001`)**: `src.serving.export` strips `optimizer_state_dict`, sanitizes NumPy scalars, hashes the source checkpoint, and writes a ~416 MiB artifact loaded offline with `weights_only=True` and `strict=True`.
+- **Uncalibrated `score_positive` (`ADR-0002`)**: Models train under inverse-frequency weighted `CrossEntropyLoss` ($w_c = \frac{N}{C \cdot N_c}$), so the API exposes `score_positive` as a balanced-prior ranking score — never a calibrated real-world probability.
+- **Serving Parity Gate (`ADR-0003`)**: Zero train-serve skew via shared `head_tail_encode` in `src/legislabert.py`, verified within `±0.002` Macro-F1 via `scripts/verify_parity.py`.
+- **Pre-Sanction Gates & 3-Layer Registry (`ADR-0004`)**: Local MLflow Model Registry (`@candidate` -> `@champion`) enforces serving parity, sanity over `Dummy`, and statistical non-inferiority on the Temporal Holdout.
+- **Adaptive Compute Profiles (`ADR-0005`)**: Separates `<= 4 GB` local CUDA smoke/parity profiles (`B=4, A=4, workers=0`) from `>= 12 GB` cloud GPU profiles (`B=8..16, A=2..1`, preserving $B_{\text{eff}}=16$, pre-tokenization, dynamic batch padding).
 
 ---
 
 ## Quickstart
 
 ### 1. Environment Setup (`uv`)
-
-For CPU development, testing, and serving verification:
 
 ```bash
 uv venv .venv
@@ -70,53 +99,42 @@ uv pip install --python .venv/bin/python \
   -r pyproject.toml --group dev --group serving
 ```
 
-For GPU training and data collection, install the default dependency set with `uv pip install --python .venv/bin/python -r pyproject.toml`.
-
-### 2. Quality Gates (Lint & Unit Tests)
+### 2. Quality Gates (`make check`)
 
 ```bash
-.venv/bin/ruff check --config pyproject.toml src/ tests/ scripts/
-PYTHONPATH=. .venv/bin/pytest tests/unit --cov=src --cov-fail-under=85
+make check
 ```
 
-- **Current baseline**: `70 passed`, **`92.15%` coverage** (`100%` on `app.py`, `inference.py`, `schemas.py`, `settings.py`).
+Runs `ruff check`, `ruff format --check`, offline CPU unit tests (`>= 85%` coverage gate), and `scripts/check_invariants.py` (local-path scan + 5-artifact SDD spec completeness).
 
-### 3. Data Pipeline & Fine-Tuning (`FEAT-001`)
+### 3. Pre-Sanction Evaluation & Chunk Census
 
 ```bash
-python src/scraper.py
-python src/preprocessing.py
-python src/features.py
-python -m src.train_legislabl_bert --target teve_veto --epochs 5 --batch-size 4 --grad-accum 4
+PYTHONPATH=. .venv/bin/python scripts/chunk_census.py
+PYTHONPATH=. .venv/bin/python scripts/run_evaluation.py --help
 ```
 
-Training logs epoch metrics (`train_loss`, `val_loss`, `val_f1_macro`, `val_balanced_acc`, `val_precision_veto`, `val_recall_veto`) and checkpoints (`models/best_legislabl_bert_<target>.pt`) to MLflow experiment `legislabl-bert-v2`.
+### 4. Export Slim Checkpoint & Serve (`@champion`)
 
-### 4. Export Slim Checkpoint & Serve (`FEAT-003`)
-
-Export the trained checkpoint and mount it read-only into the CPU container (`models/` and `*.pt` are git-ignored):
+Serve the canonical pre-sanction `@champion` slim checkpoint (`reports/feat-005/slim_teve_veto.pt`) mounted read-only into the offline CPU container (or re-export from a full checkpoint with `src.serving.export`):
 
 ```bash
 PYTHONPATH=. .venv/bin/python -m src.serving.export \
-  --src models/best_legislabl_bert_teve_veto.pt \
-  --dst models/slim_teve_veto.pt \
+  --src reports/feat-005/models/best_legislabl_bert_teve_veto.pt \
+  --dst reports/feat-005/slim_teve_veto.pt \
   --target teve_veto
 
 docker build -t legislaml-serving:local .
 
 docker run --rm -p 8000:8000 \
-  -v "$(pwd)/models/slim_teve_veto.pt:/models/model.pt:ro" \
+  -v "$(pwd)/reports/feat-005/slim_teve_veto.pt:/models/model.pt:ro" \
   -e LEGISLA_TARGET=teve_veto \
   legislaml-serving:local
 ```
 
-**Endpoints:**
-- `GET /healthz` — liveness (`200` while process is alive)
-- `GET /readyz` — readiness (`200` after checkpoint load and warm-up; `503` otherwise)
-- `GET /v1/model` — active target, SHA-256, validation metrics, and score semantics
-- `POST /v1/predict` (`{"text": "..."}`) and `POST /v1/predict/batch` (`{"texts": [...]}`)
+**Endpoints:** `GET /healthz` (`200` alive) · `GET /readyz` (`200` after load & warm-up; `503` otherwise) · `GET /v1/model` · `POST /v1/predict` · `POST /v1/predict/batch`.
 
-### 5. Verify Serving Parity (`QG6`, `ADR-0003`)
+### 5. Verify Serving Parity
 
 ```bash
 .venv/bin/python scripts/fetch_tokenizer.py --out .local/tokenizer
@@ -129,26 +147,38 @@ docker run --rm -p 8000:8000 \
   --threads 4
 ```
 
-Pass `--url http://127.0.0.1:8000` to score against a running container instead of the in-process `TestClient`.
+Pass `--url http://127.0.0.1:8000` to score against a running container instead of the in-process `TestClient`. Pre-sanction `@champion` slim parity (`FEAT-005`) is verified directly inside `src/evaluation/protocol.py` (`max_abs_score_diff = 0.000415`, `Δ Macro-F1 = 0.0`); the CLI above also reproduces the legacy `v0.2.0` QG6 check (`ADR-0003`).
 
 ---
 
-## Serving & CI Evidence
+## Verified Quality & Serving Evidence
 
 | Gate / Metric | Target | Verified Measurement |
 | :--- | :---: | :--- |
-| Unit tests & coverage (`CI`) | `≥ 85%`, `< 90 s` | `70 passed`, **`92.15%`** (`45 s` in CI) |
-| Single-request CPU latency (512 tokens, 4 threads) | `p95 ≤ 3.0 s` | `p50 = 0.588 s` / **`p95 = 0.705 s`** / `p99 = 0.796 s` |
-| Resident memory after warm-up (CPU) | `≤ 1.5 GB` | **`~1.0 GB`** (`1,017,480 KB`) |
-| Uncompressed Docker image size (`NFR04`) | `≤ 2.0 GB` | **`1.29 GB`** disk usage (`263 MB` content size) |
-| Trained checkpoint parity (`QG6`, `N=36`) | `\|Δ\| ≤ 0.002` | **Macro-F1 `0.733990`** (`Δ = 0.0` vs. epoch 4 checkpoint) |
+| Unit tests & coverage (`make check` / CI) | `>= 85%` | **`159 passed`**, **`93.40%` coverage** |
+| Single-request CPU latency (512 tokens, 4 threads) | `p95 <= 3.0 s` | `p50 = 0.588 s` / **`p95 = 0.705 s`** / `p99 = 0.796 s` |
+| Resident memory after warm-up (CPU) | `<= 1.5 GB` | **`~1.0 GB`** (`1,017,480 KB`) |
+| Uncompressed Docker image size (`NFR04`) | `<= 2.0 GB` | **`1.29 GB`** disk usage (`263 MB` content size) |
+| Slim checkpoint Serving Parity (`FEAT-005` / `QG6`) | `|Δ| <= 0.002` | **`Δ Macro-F1 = 0.0`** (`max_abs_score_diff = 0.000415`) |
+
+---
+
+## Evolution Roadmap (`v3` — Dual-Core AI + ML Engineering)
+
+Further document-level veto tuning on `n=64` is closed. Upcoming work shifts to device-level supervision and verifiable AI engineering:
+
+- **`FEAT-007` (`LegislaJabutis-BR` v0)**: Device-to-device `MP × PLV` alignment reusing `src/chunking.py`, deterministic labeling functions, human-audited golden set (Cohen's Kappa), and `MP 1.031/2021` case study.
+- **`FEAT-008` (AI Engineer Core)**: Embedded hybrid retrieval (`BM25 + Dense` over LC 95/1998 chunks), deterministic routing + prompt chaining workflow with Pydantic structured outputs and mandatory inline citations, 3-layer CI Eval Harness (`D-18`), and OpenTelemetry `gen_ai.*` tracing.
+- **`FEAT-009` (ML Core)**: Native 8,192-token Portuguese encoder benchmark (`moBERTo` / `NorBERTo` / `EuroBERT-210m`) + LoRA/PEFT with adaptive compute profiles, probability calibration (`ECE`/`Brier`, Temperature/Beta scaling), and class-conditional conformal prediction driving the encoder-to-LLM cascade.
+- **`FEAT-010` (MLOps & MCP)**: Batch drift monitoring (Evidently) and thin stateless MCP server reusing the FastAPI service layer.
 
 ---
 
 ## Documentation & Governance
 
 - [AGENTS.md](AGENTS.md) — Repository invariants and SDD workflow pointers
-- [GLOSSARY.md](GLOSSARY.md) — Canonical legislative and ML serving terminology
-- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0003`)
-- [docs/specs/](docs/specs/) — Full SDD specs for `FEAT-001`, `FEAT-002`, and `FEAT-003`
+- [GLOSSARY.md](GLOSSARY.md) — Canonical legislative, evaluation, and ML serving terminology
+- [docs/adr/](docs/adr/) — Architecture Decision Records (`0001`–`0005`)
+- [docs/specs/](docs/specs/) — Full 5-artifact SDD specs (`001`–`003`, `005`–`006`)
+- [data/processed/DATASET_CARD.md](data/processed/DATASET_CARD.md) — Pre-sanction `MP -> PLV/RDF` dataset card
 - [LICENSE](LICENSE) — MIT License

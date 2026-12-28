@@ -1,0 +1,6 @@
+# Commits listed here are skipped by `git blame` (pure-formatting changes).
+# Enable locally once:  git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub honours this file automatically.
+#
+# chore(ci): apply ruff format
+42601ac6c60b2f91076e1c6f93ed9e324319809b

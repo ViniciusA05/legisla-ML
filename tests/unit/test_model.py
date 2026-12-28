@@ -96,9 +96,7 @@ def test_run_fine_tuning_end_to_end_cpu(monkeypatch, tmp_path, mock_backbone, mo
     pd.DataFrame(
         {"id": ids, "texto_original": [f"Art {i} lei federal texto" for i in range(12)]}
     ).to_csv(clean_csv, index=False)
-    pd.DataFrame({"id": ids, "teve_veto": [i % 2 for i in range(12)]}).to_csv(
-        feat_csv, index=False
-    )
+    pd.DataFrame({"id": ids, "teve_veto": [i % 2 for i in range(12)]}).to_csv(feat_csv, index=False)
 
     best_f1 = run_fine_tuning(
         data_path=str(clean_csv),
