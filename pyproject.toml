@@ -1,6 +1,6 @@
 [project]
 name = "legislaml"
-version = "0.2.0"
+version = "0.3.0"
 description = "AI and MLOps platform for predictive quality scoring and anomaly detection on Brazilian legislation"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -59,7 +59,7 @@ addopts = "-v --strict-markers"
 
 [tool.coverage.run]
 source = ["src"]
-omit = ["src/__init__.py", "src/labeling.py"]
+omit = ["src/__init__.py"]
 
 [tool.coverage.report]
 fail_under = 85
